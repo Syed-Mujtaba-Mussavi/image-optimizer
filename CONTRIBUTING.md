@@ -4,11 +4,11 @@ Thanks for contributing to [`image-optimizer-ssim`](https://www.npmjs.com/packag
 ([GitHub](https://github.com/mohammadhojjat-dev/image-optimizer)). Keep changes
 focused, tested, and grounded in the existing CommonJS and TypeScript codebase.
 The previous scoped package [`@mhm-2024/image-optimizer@0.2.1`](https://www.npmjs.com/package/@mhm-2024/image-optimizer)
-remains supported as the previous stable release without the CLI.
+remains supported as the previous stable release without the CLI (note: legacy `sharp@0.33.5` is vulnerable and not recommended for untrusted data).
 
 ## Environment and setup
 
-[`package.json`](package.json) targets Node.js `^18.17.0 || ^20.3.0 || >=21.0.0`, and [CI](.github/workflows/ci.yml) runs on `ubuntu-latest` with Node `18.17.0`, `20.3.0`, `22`, and `24`. `sharp` `>=0.33` is a peer dependency (`^0.33.5` in `devDependencies` for local development and tests), while `ssim.js` `^3.5.0` is a normal runtime dependency rather than a peer dependency.
+[`package.json`](package.json) (`0.4.0` candidate pending publication) sets a breaking floor of Node.js `>=20.9.0` and `sharp >=0.35.6` as a peer dependency (exact modern pin `0.35.6` in `devDependencies` for local development and tests, subject to Sharp's native platform support), while `ssim.js` `^3.5.0` is a normal runtime dependency rather than a peer dependency. See [docs/secure-sharp-migration.md](docs/secure-sharp-migration.md) for the breaking floor migration and pending CI matrix verification.
 
 Install dependencies cleanly from the repository root with `npm ci`.
 
