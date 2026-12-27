@@ -11,4 +11,4 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '${{ matrix.node }}' }
       - run: npm ci
-      - run: npm test && npm run test:pack
+      - run: npm test && npm run test:pack && node --test test/advanced-cli.test.cjs
