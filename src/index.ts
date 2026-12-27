@@ -1,21 +1,27 @@
 import sharp from 'sharp';
 import { ssim } from 'ssim.js';
 
-export interface OptimizeOptions {
+export type OutputFormat = 'webp' | 'avif' | 'jpeg' | 'png';
+
+export interface OptimizeOptions<F extends OutputFormat = 'webp'> {
+  /** Output image format. Default 'webp'. */
+  format?: F;
   /** Width cap after EXIF orientation. Never enlarges. */
   width?: number;
   /** Target at the SSIM measurement dimensions. Default 0.98. */
   minSsim?: number;
   /** Longest edge for SSIM measurement only. Integer 1..1024, default 512. */
   maxSsimDimension?: number;
-  /** Inclusive WebP quality range, searched high to low. Defaults 90 and 70. */
+  /** Inclusive quality range, searched high to low. Defaults 90 and 70. */
   maxQuality?: number;
   minQuality?: number;
   /** Positive integer step. Default 5. */
   step?: number;
-  /** Encode lossless WebP directly and measure it. */
+  /** Encode lossless directly and measure it. */
   lossless?: boolean;
   onThresholdFailure?: 'best-effort' | 'lossless' | 'throw';
+  /** Optional byte budget for the output image, tracked via sizeTargetMet. */
+  maxOutputBytes?: number;
   maxInputBytes?: number;
   maxInputPixels?: number;
   maxVariants?: number;
@@ -23,12 +29,12 @@ export interface OptimizeOptions {
   maxEvaluations?: number;
 }
 
-export interface OptimizedImage {
+export interface OptimizedImage<F extends OutputFormat = 'webp'> {
   buffer: Buffer;
-  format: 'webp';
+  format: F;
   width: number;
   height: number;
-  /** Chosen WebP quality, or 100 for lossless. */
+  /** Chosen codec quality, or 100 for lossless. */
   quality: number;
   lossless: boolean;
   /** Measured luminance SSIM, also available as actualSsim. */
@@ -38,10 +44,20 @@ export interface OptimizedImage {
   measurementHeight: number;
   targetSsim: number;
   thresholdMet: boolean;
+  /** Whether optimizedSize satisfies maxOutputBytes (true when no limit is set). */
+  sizeTargetMet: boolean;
   originalSize: number;
   optimizedSize: number;
   bytesSaved: number;
   compressionPercentage: number;
+  /** Ratio of optimizedSize to originalSize. */
+  compressionRatio: number;
+  /** Source format reported by Sharp metadata. */
+  inputFormat: string;
+  /** Actual encode and measurement duration in milliseconds. */
+  durationMs: number;
+  /** Number of candidate evaluations performed. */
+  evaluations: number;
 }
 
 export type OptimizerErrorCode = 'INVALID_INPUT' | 'INVALID_OPTIONS' | 'UNSUPPORTED_FORMAT'
@@ -54,26 +70,39 @@ export class OptimizerError extends Error {
   }
 }
 
+const FORMATS: readonly OutputFormat[] = ['webp', 'avif', 'jpeg', 'png'];
+
 function integer(name: string, value: number, max = Number.MAX_SAFE_INTEGER) {
   if (!Number.isSafeInteger(value) || value < 1 || value > max)
     throw new OptimizerError('INVALID_OPTIONS', `${name} must be an integer in 1..${max}`);
 }
 
-function validate(input: Buffer, options: OptimizeOptions, count: number) {
+function maxDimension(format: OutputFormat): number {
+  if (format === 'webp') return 16383;
+  if (format === 'jpeg' || format === 'avif') return 65535;
+  return Number.MAX_SAFE_INTEGER;
+}
+
+function validate<F extends OutputFormat>(input: Buffer, options: OptimizeOptions<F>, count: number) {
   if (!Buffer.isBuffer(input) || !input.length)
     throw new OptimizerError('INVALID_INPUT', 'Expected a non-empty input Buffer');
   if (!options || Object.prototype.toString.call(options) !== '[object Object]')
     throw new OptimizerError('INVALID_OPTIONS', 'Expected an options object');
-  const keys: (keyof OptimizeOptions)[] = ['width', 'minSsim', 'maxSsimDimension', 'minQuality', 'maxQuality', 'step',
-    'lossless', 'onThresholdFailure', 'maxInputBytes', 'maxInputPixels', 'maxVariants', 'maxEvaluations'];
+  const keys: (keyof OptimizeOptions)[] = ['format', 'width', 'minSsim', 'maxSsimDimension', 'minQuality',
+    'maxQuality', 'step', 'lossless', 'onThresholdFailure', 'maxOutputBytes', 'maxInputBytes',
+    'maxInputPixels', 'maxVariants', 'maxEvaluations'];
   for (const key of Object.keys(options)) {
     if (!keys.includes(key as keyof OptimizeOptions))
       throw new OptimizerError('INVALID_OPTIONS', `Unknown option: ${key}`);
   }
 
-  const { minSsim = 0.98, maxSsimDimension = 512, maxQuality = 90, minQuality = 70, step = 5, lossless = false,
-    onThresholdFailure = 'best-effort', maxInputBytes = 16 * 1024 * 1024,
-    maxInputPixels = 4_194_304, maxVariants = 8, maxEvaluations = 50 } = options;
+  const format = (options.format === undefined ? 'webp' : options.format) as F;
+  if (!FORMATS.includes(format))
+    throw new OptimizerError('INVALID_OPTIONS', `Unsupported format option: ${String(format)}`);
+
+  const { minSsim = 0.98, maxSsimDimension = 512, maxQuality = 90, minQuality = 70, step = 5,
+    lossless = format === 'png', onThresholdFailure = 'best-effort', maxOutputBytes,
+    maxInputBytes = 16 * 1024 * 1024, maxInputPixels = 4_194_304, maxVariants = 8, maxEvaluations = 50 } = options;
   if (!Number.isFinite(minSsim) || minSsim < 0 || minSsim > 1)
     throw new OptimizerError('INVALID_OPTIONS', 'minSsim must be in 0..1');
   integer('maxSsimDimension', maxSsimDimension, 1024);
@@ -84,10 +113,15 @@ function validate(input: Buffer, options: OptimizeOptions, count: number) {
     throw new OptimizerError('INVALID_OPTIONS', 'minQuality must not exceed maxQuality');
   if (typeof lossless !== 'boolean' || !['best-effort', 'lossless', 'throw'].includes(onThresholdFailure))
     throw new OptimizerError('INVALID_OPTIONS', 'Invalid lossless or onThresholdFailure value');
+  if (format === 'png' && !lossless)
+    throw new OptimizerError('INVALID_OPTIONS', 'PNG output is lossless-only');
+  if (format === 'jpeg' && (lossless || onThresholdFailure === 'lossless'))
+    throw new OptimizerError('INVALID_OPTIONS', 'JPEG does not support lossless mode');
   if (lossless && (options.minQuality !== undefined || options.maxQuality !== undefined ||
       options.step !== undefined || onThresholdFailure === 'lossless'))
     throw new OptimizerError('INVALID_OPTIONS', 'Direct lossless mode cannot use a quality search or lossless fallback');
 
+  if (maxOutputBytes !== undefined) integer('maxOutputBytes', maxOutputBytes);
   integer('maxInputBytes', maxInputBytes);
   integer('maxInputPixels', maxInputPixels);
   integer('maxVariants', maxVariants);
@@ -103,7 +137,7 @@ function validate(input: Buffer, options: OptimizeOptions, count: number) {
   const attempts = qualities.length + Number(lossless || onThresholdFailure === 'lossless');
   if (attempts * count > maxEvaluations)
     throw new OptimizerError('LIMIT_EXCEEDED', 'Search exceeds maxEvaluations');
-  return { qualities, minSsim, maxSsimDimension, onThresholdFailure, maxInputPixels };
+  return { format, qualities, minSsim, maxSsimDimension, onThresholdFailure, maxOutputBytes, maxInputPixels };
 }
 
 // Sharp can report an animated PNG as a single frame. acTL must precede IDAT.
@@ -112,6 +146,13 @@ function isAnimatedPng(input: Buffer): boolean {
     const type = input.toString('latin1', offset + 4, offset + 8);
     if (type === 'acTL') return true;
     if (type === 'IDAT') break;
+  }
+  return false;
+}
+
+function hasNonOpaqueAlpha(rgba: Buffer): boolean {
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] !== 255) return true;
   }
   return false;
 }
@@ -127,7 +168,8 @@ async function decode(input: Buffer, maxInputPixels: number, width?: number) {
       throw new OptimizerError('UNSUPPORTED_FORMAT', 'Expected a supported single-frame raster image');
     base.rotate();
     if (width !== undefined) base.resize({ width, withoutEnlargement: true });
-    return await base.toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const decoded = await base.toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    return { ...decoded, inputFormat: meta.format! };
   } catch (cause) {
     if (cause instanceof OptimizerError) throw cause;
     if (cause instanceof Error && cause.message.includes('exceeds pixel limit'))
@@ -136,14 +178,50 @@ async function decode(input: Buffer, maxInputPixels: number, width?: number) {
   }
 }
 
-async function encodeWidth(input: Buffer, config: ReturnType<typeof validate>, requestedWidth?: number) {
-  const { qualities, minSsim, maxSsimDimension, onThresholdFailure, maxInputPixels } = config;
-  const { data, info } = await decode(input, maxInputPixels, requestedWidth);
+async function encodeBuffer(
+  pixels: Buffer,
+  raw: { width: number; height: number; channels: 4 },
+  format: OutputFormat,
+  quality?: number,
+): Promise<Buffer> {
+  const img = sharp(pixels, { raw });
+  switch (format) {
+    case 'webp':
+      return img.webp(quality === undefined ? { lossless: true } : { quality, effort: 5 }).toBuffer();
+    case 'avif':
+      return img.avif(quality === undefined ? { lossless: true } : { quality }).toBuffer();
+    case 'jpeg':
+      return img.removeAlpha().jpeg({ quality: quality! }).toBuffer();
+    case 'png':
+      return img.png().toBuffer();
+  }
+}
+
+// Attach runtime metrics as non-enumerable properties so deepEqual on deterministic fields stays stable.
+function attachStats<T extends object>(target: T, durationMs: number, evaluations: number): T {
+  Object.defineProperties(target, {
+    durationMs: { value: durationMs, enumerable: false, configurable: true },
+    evaluations: { value: evaluations, enumerable: false, configurable: true },
+  });
+  return target;
+}
+
+async function encodeWidth<F extends OutputFormat>(
+  input: Buffer,
+  config: ReturnType<typeof validate<F>>,
+  requestedWidth?: number,
+): Promise<OptimizedImage<F>> {
+  const startedAt = performance.now();
+  const { format, qualities, minSsim, maxSsimDimension, onThresholdFailure, maxOutputBytes, maxInputPixels } = config;
+  const { data, info, inputFormat } = await decode(input, maxInputPixels, requestedWidth);
   const { width, height } = info;
-  if (width > 16383 || height > 16383)
-    throw new OptimizerError('LIMIT_EXCEEDED', 'WebP dimensions exceed 16383 pixels');
+  const maxDim = maxDimension(format);
+  if (width > maxDim || height > maxDim)
+    throw new OptimizerError('LIMIT_EXCEEDED', `${format.toUpperCase()} dimensions exceed ${maxDim} pixels`);
   if (info.channels !== 4 || data.length !== width * height * 4)
     throw new OptimizerError('PROCESSING_FAILED', 'Expected an RGBA reference');
+  if (format === 'jpeg' && hasNonOpaqueAlpha(data))
+    throw new OptimizerError('UNSUPPORTED_FORMAT', 'JPEG output does not support non-opaque alpha');
 
   const raw = { width, height, channels: 4 as const };
   const resizeForSsim = Math.max(width, height) > maxSsimDimension;
@@ -160,14 +238,15 @@ async function encodeWidth(input: Buffer, config: ReturnType<typeof validate>, r
       data: new Uint8ClampedArray(buffer, byteOffset, length) };
   }
   let reference: Awaited<ReturnType<typeof prepareSsim>> | undefined;
+  let evaluations = 0;
 
-  async function candidate(quality?: number): Promise<OptimizedImage> {
+  async function candidate(quality?: number): Promise<Omit<OptimizedImage<F>, 'durationMs' | 'evaluations'>> {
+    evaluations++;
     try {
-      const webp = quality === undefined ? { lossless: true } : { quality, effort: 5 };
-      const buffer = await sharp(data, { raw }).webp(webp).toBuffer();
+      const buffer = await encodeBuffer(data, raw, format, quality);
       const decoded = await sharp(buffer).toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
       if (decoded.info.width !== width || decoded.info.height !== height || decoded.info.channels !== 4)
-        throw new Error('Unexpected WebP dimensions or channels');
+        throw new Error(`Unexpected ${format} dimensions or channels`);
       reference ??= await prepareSsim(data);
       const { width: measurementWidth, height: measurementHeight } = reference;
       const score = ssim(reference, await prepareSsim(decoded.data), {
@@ -177,52 +256,97 @@ async function encodeWidth(input: Buffer, config: ReturnType<typeof validate>, r
       // Floating point roundoff can put an identical comparison just above 1.
       const actualSsim = Math.min(1, score);
       const bytesSaved = input.length - buffer.length;
-      return { buffer, format: 'webp', width, height, quality: quality ?? 100, lossless: quality === undefined,
+      return { buffer, format, width, height, quality: quality ?? 100, lossless: quality === undefined,
         originalSize: input.length, optimizedSize: buffer.length, bytesSaved,
         compressionPercentage: 100 * bytesSaved / input.length,
+        compressionRatio: buffer.length / input.length, inputFormat,
         ssim: actualSsim, actualSsim, measurementWidth, measurementHeight,
-        targetSsim: minSsim, thresholdMet: actualSsim >= minSsim };
+        targetSsim: minSsim, thresholdMet: actualSsim >= minSsim,
+        sizeTargetMet: maxOutputBytes === undefined || buffer.length <= maxOutputBytes };
     } catch (cause) {
-      throw new OptimizerError('PROCESSING_FAILED', 'Cannot encode or measure WebP', { cause });
+      throw new OptimizerError('PROCESSING_FAILED', `Cannot encode or measure ${format}`, { cause });
     }
   }
 
-  let best: OptimizedImage | undefined;
-  let first: OptimizedImage | undefined;
+  let best: Awaited<ReturnType<typeof candidate>> | undefined;
+  let bestSsim: Awaited<ReturnType<typeof candidate>> | undefined;
+  let first: Awaited<ReturnType<typeof candidate>> | undefined;
   for (const quality of qualities) {
     const result = await candidate(quality);
     first ??= result;
-    if (result.thresholdMet && (!best || result.buffer.length < best.buffer.length)) best = result;
+    if (result.thresholdMet) {
+      if (!bestSsim || result.buffer.length < bestSsim.buffer.length) bestSsim = result;
+      if (result.sizeTargetMet && (!best || result.buffer.length < best.buffer.length)) best = result;
+    }
   }
-  if (best) return best;
-  const fallback = !first || onThresholdFailure === 'lossless' ? await candidate() : first;
-  if (!fallback.thresholdMet && onThresholdFailure === 'throw')
-    throw new OptimizerError('THRESHOLD_NOT_MET', `Measured SSIM ${fallback.ssim} below target ${minSsim}`);
-  return fallback;
+  const fallback = best ?? (onThresholdFailure === 'lossless' || !first ? await candidate() : bestSsim ?? first);
+  if ((!fallback.thresholdMet || !fallback.sizeTargetMet) && onThresholdFailure === 'throw') {
+    const reasons: string[] = [];
+    if (!fallback.thresholdMet) reasons.push(`Measured SSIM ${fallback.ssim} below target ${minSsim}`);
+    if (!fallback.sizeTargetMet) reasons.push(`Output size ${fallback.optimizedSize} exceeds maxOutputBytes ${maxOutputBytes}`);
+    throw new OptimizerError('THRESHOLD_NOT_MET', reasons.join('; '));
+  }
+  return attachStats(fallback as OptimizedImage<F>, Math.max(0, performance.now() - startedAt), evaluations);
 }
 
-/** Select the smallest qualifying WebP on the evaluated grid. Ties prefer higher quality. */
-export async function optimize(input: Buffer, options: OptimizeOptions = {}): Promise<OptimizedImage> {
-  const config = validate(input, options, 1);
-  const { width } = options;
-  if (width !== undefined) integer('width', width, 16383);
+/** Select the smallest qualifying image on the evaluated grid. Ties prefer higher quality. */
+export async function optimize(
+  input: Buffer,
+  options?: OptimizeOptions<'webp'>,
+): Promise<OptimizedImage<'webp'>>;
+export async function optimize<F extends OutputFormat>(
+  input: Buffer,
+  options: OptimizeOptions<F> & { format: F },
+): Promise<OptimizedImage<F>>;
+export async function optimize(
+  input: Buffer,
+  options: OptimizeOptions<OutputFormat>,
+): Promise<OptimizedImage<OutputFormat>>;
+export async function optimize<F extends OutputFormat = 'webp'>(
+  input: Buffer,
+  options?: OptimizeOptions<F>,
+): Promise<OptimizedImage<F>> {
+  const opts = options === undefined ? ({} as OptimizeOptions<F>) : options;
+  const config = validate(input, opts, 1);
+  const { width } = opts;
+  if (width !== undefined) integer('width', width, maxDimension(config.format));
   return encodeWidth(input, config, width);
 }
 
-/** One optimized WebP per width, sequentially and in input order. */
+/** One optimized image per width, sequentially and in input order. */
 export async function variants(
   input: Buffer,
   widths: number[],
-  options: Omit<OptimizeOptions, 'width'> = {},
-): Promise<(OptimizedImage & { requestedWidth: number })[]> {
+  options?: Omit<OptimizeOptions<'webp'>, 'width'>,
+): Promise<(OptimizedImage<'webp'> & { requestedWidth: number })[]>;
+export async function variants<F extends OutputFormat>(
+  input: Buffer,
+  widths: number[],
+  options: Omit<OptimizeOptions<F>, 'width'> & { format: F },
+): Promise<(OptimizedImage<F> & { requestedWidth: number })[]>;
+export async function variants(
+  input: Buffer,
+  widths: number[],
+  options: Omit<OptimizeOptions<OutputFormat>, 'width'>,
+): Promise<(OptimizedImage<OutputFormat> & { requestedWidth: number })[]>;
+export async function variants<F extends OutputFormat = 'webp'>(
+  input: Buffer,
+  widths: number[],
+  options?: Omit<OptimizeOptions<F>, 'width'>,
+): Promise<(OptimizedImage<F> & { requestedWidth: number })[]> {
+  const opts = options === undefined ? ({} as Omit<OptimizeOptions<F>, 'width'>) : options;
   if (!Array.isArray(widths) || !widths.length)
     throw new OptimizerError('INVALID_OPTIONS', 'Expected a non-empty array of widths');
-  const config = validate(input, options, widths.length);
-  if ('width' in options) throw new OptimizerError('INVALID_OPTIONS', 'Pass widths separately');
+  const config = validate(input, opts, widths.length);
+  if ('width' in opts) throw new OptimizerError('INVALID_OPTIONS', 'Pass widths separately');
   const requested = [...widths];
-  for (const width of requested) integer('width', width, 16383);
-  const out = [];
-  for (const requestedWidth of requested)
-    out.push({ requestedWidth, ...(await encodeWidth(input, config, requestedWidth)) });
+  const maxDim = maxDimension(config.format);
+  for (const width of requested) integer('width', width, maxDim);
+  const out: (OptimizedImage<F> & { requestedWidth: number })[] = [];
+  for (const requestedWidth of requested) {
+    const result = await encodeWidth(input, config, requestedWidth);
+    const item = { requestedWidth, ...result } as OptimizedImage<F> & { requestedWidth: number };
+    out.push(attachStats(item, result.durationMs, result.evaluations));
+  }
   return out;
 }
