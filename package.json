@@ -1,6 +1,6 @@
 {
   "name": "image-optimizer-ssim",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "SSIM-guided WebP compression for Node.js/TypeScript with Sharp, measured quality targets, responsive variants, and a JSON CLI for static image inputs to WebP output.",
   "license": "MIT",
   "author": "Mohammad Hojjat",

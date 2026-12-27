@@ -1,4 +1,4 @@
-# CLI Wrapper Examples (`image-optimizer-ssim@0.3.1`)
+# CLI Wrapper Examples (`image-optimizer-ssim@0.4.0`, candidate pending publication)
 
 Minimal, zero-dependency Linux examples that invoke `image-optimizer-ssim` using argument arrays (no shell interpolation):
 
@@ -22,9 +22,9 @@ Note: `image-optimizer-ssim` requires a `.webp` output path (`.jpg` is invalid).
 
 > **Linux caveat:** These commands and examples target Linux shells and toolchains (including `/tmp` output binaries and POSIX `PATH` resolution) and have not been executed here.
 
-Install `image-optimizer-ssim@0.3.1` with a safe `sharp` peer dependency (requires Node.js >=20.9), and ensure `image-optimizer-ssim` is on `PATH` (or set `IMAGE_OPTIMIZER_CLI`):
+Once `0.4.0` is published (currently a candidate pending publication; pack locally from the repository before publish; prior hosted CI passed all 5 Linux examples and final `0.4.0` release verification is pending), install `image-optimizer-ssim@0.4.0` with `sharp >=0.35.6` (exact modern pin `sharp@0.35.6`; requires Node.js `>=20.9.0` and a Sharp-supported native platform), and ensure `image-optimizer-ssim` is on `PATH` (or set `IMAGE_OPTIMIZER_CLI`):
 
-    npm install image-optimizer-ssim@0.3.1 sharp@0.35.6
+    npm install image-optimizer-ssim@0.4.0 sharp@0.35.6
     export PATH="$PWD/node_modules/.bin:$PATH"
 
 Generate a sample `input.jpg` using the installed `sharp` package:

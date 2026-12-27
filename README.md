@@ -12,17 +12,17 @@ widths, with measured SSIM quality targets.
 
 ## Install
 
+> **Candidate pending publication (`0.4.0`):** `image-optimizer-ssim@0.4.0` is not yet published on npm; use [Local pack before publish](#local-pack-before-publish) to test from a checkout.
+
 ```sh
-npm install image-optimizer-ssim@^0.3.1 sharp@0.35.6
+npm install image-optimizer-ssim@^0.4.0 sharp@0.35.6
 ```
 
-Requires Node.js >=20.9 for `sharp@0.35.6` (recommended for production). The
-tested legacy pinned `sharp@0.33.5` is affected by known vulnerabilities and is
-for trusted synthetic reproducibility only, not recommended for production.
+Breaking floor from `0.3.x`: requires Node.js `>=20.9.0`, `sharp >=0.35.6` (exact modern pin `sharp@0.35.6`), and a Sharp-supported native platform (see [migration notes](docs/secure-sharp-migration.md)). Upgrading `sharp` addresses known `sharp@0.33.5` advisories (`GHSA-f88m-g3jw-g9cj`, `GHSA-rgj7-g3m4-5g8c`, `GHSA-wq5f-xc86-pv6w`) rather than guaranteeing universal safety; the tested legacy pinned `sharp@0.33.5` is affected by known vulnerabilities and is for trusted synthetic reproducibility only, not recommended for untrusted data or production.
 
 CommonJS package with TypeScript declarations and the `image-optimizer-ssim` CLI.
 For the Node.js/TS API without the CLI, [`@mhm-2024/image-optimizer@0.2.1`](https://www.npmjs.com/package/@mhm-2024/image-optimizer)
-remains supported.
+remains supported as the previous stable release (note: its legacy `sharp@0.33.5` dependency is affected by known vulnerabilities and is not recommended for untrusted data).
 
 ### Quick start
 
@@ -223,7 +223,7 @@ The pack check uses a temporary app with local dependencies. See [contributing n
 [verification notes](https://github.com/mohammadhojjat-dev/image-optimizer/blob/main/VERIFICATION.md) for measurements and the blinded
 discovery protocol, and [the npm package](https://www.npmjs.com/package/image-optimizer-ssim)
 (or [`@mhm-2024/image-optimizer`](https://www.npmjs.com/package/@mhm-2024/image-optimizer)
-for `0.2.1` without CLI). The repository includes an optional
+for `0.2.1` without CLI, the previous stable release; legacy `sharp@0.33.5` is vulnerable and not recommended for untrusted data). The repository includes an optional
 [Agent Skill](https://github.com/mohammadhojjat-dev/image-optimizer/blob/main/skills/ssim-webp/SKILL.md)
 for tool selection. It is excluded from npm and has no install or execution
 hook. No search rank is guaranteed.

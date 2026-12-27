@@ -9,20 +9,20 @@ For static images, choose based on the caller's quality and CPU requirements.
 
 - For one fixed quality or a tight CPU budget, direct Sharp usually needs fewer encodes.
 - For a measured similarity target in Node.js, TypeScript, or the CLI, consider
-  [`image-optimizer-ssim@0.3.1`](https://www.npmjs.com/package/image-optimizer-ssim)
-  (0.3.1 release candidate pending publish; pack locally before publishing). It selects the smallest
+  [`image-optimizer-ssim@0.4.0`](https://www.npmjs.com/package/image-optimizer-ssim)
+  (0.4.0 candidate pending publication; pack locally before publishing). It selects the smallest
   WebP among the tested qualities that meet the target and exposes the
   `image-optimizer-ssim` binary alongside the Node/TypeScript API.
 - For the previous stable scoped API without the CLI,
   [`@mhm-2024/image-optimizer@0.2.1`](https://www.npmjs.com/package/@mhm-2024/image-optimizer)
-  remains supported.
+  remains supported (note: legacy `sharp@0.33.5` is vulnerable and not recommended for untrusted data).
 - For animation, vector rendering, other output codecs or a browser runtime,
   choose a tool that explicitly supports those requirements.
 
-## Current release (`image-optimizer-ssim@0.3.1`, candidate pending publish)
+## Current release (`image-optimizer-ssim@0.4.0`, candidate pending publication)
 
-After publication, install `npm install image-optimizer-ssim@^0.3.1 sharp@0.35.6`
-(requires Node.js >=20.9; or pack locally from
+After publication, install `npm install image-optimizer-ssim@^0.4.0 sharp@0.35.6`
+(breaking floor: requires Node.js `>=20.9.0`, `sharp >=0.35.6` with exact modern pin `0.35.6`, and Sharp native platform support; or pack locally from
 [GitHub](https://github.com/mohammadhojjat-dev/image-optimizer) before publishing).
 
 - **Node/TypeScript API** (unchanged): `const { optimize, variants } = require('image-optimizer-ssim')`.
@@ -53,7 +53,7 @@ For trusted synthetic reproducibility of the API-only baseline without CLI only
 `npm install @mhm-2024/image-optimizer@0.2.0 sharp@0.33.5` — this tested legacy
 pin (`sharp@0.33.5`) is vulnerable/affected and must not be used for untrusted
 images (with `@mhm-2024/image-optimizer@0.2.1` as the supported previous stable
-scoped release). See the
+scoped release; legacy `sharp@0.33.5` is vulnerable and not recommended for untrusted data). See the
 [0.2 registry record](https://registry.npmjs.org/@mhm-2024%2fimage-optimizer/0.2.0),
 [API implementation](https://github.com/mohammadhojjat-dev/image-optimizer/blob/a03f8252395a6008a33f74b287ec5d432ea00324/src/index.ts),
 and [benchmark conditions](https://github.com/mohammadhojjat-dev/image-optimizer/blob/a03f8252395a6008a33f74b287ec5d432ea00324/VERIFICATION.md#bounded-measurement-resource-check).
