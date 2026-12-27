@@ -31,7 +31,8 @@ Install `0.5.0` once registry availability is verified with `npm install image-o
 - **CLI (`image-optimizer-ssim`)**: `image-optimizer-ssim <input> --output <path> [--width 1..maxDim] [--min-ssim 0..1] [--on-threshold-failure best-effort|lossless|throw] [--json] [--help]`, plus `0.5.0` flags `[--format webp|avif|jpeg|png] [--min-quality 1..100] [--max-quality 1..100] [--step N] [--lossless] [--max-output-bytes N] [--version]` (prior release `0.4.0` is WebP-only without these flags).
   Exit `0` emits single-line JSON (`schemaVersion: 1`, `ok: true`) on `stdout`
   for optimization (and `--json --help` / `--json --version`; plain `--help` /
-  `--version` prints text), including `best-effort` misses (`thresholdMet: false`). Exit `1` (runtime,
+  `--version` prints text), including `best-effort` SSIM or byte-budget misses
+  (`thresholdMet: false` and/or `sizeTargetMet: false`). Exit `1` (runtime,
   input, limit, filesystem, or strict threshold error) and exit `2` (argument
   error) emit single-line JSON (`schemaVersion: 1`, `ok: false`, `error`) on
   `stderr`. Never overwrites existing destinations and publishes via exclusive
@@ -39,8 +40,10 @@ Install `0.5.0` once registry availability is verified with `npm install image-o
 
 Use `await optimize(input, { width: 800 })` for one static image Buffer or
 `await variants(input, [200, 800])` for results in request order. Widths are
-caps, so check the actual dimensions. Inspect `thresholdMet` or select
-`onThresholdFailure: 'throw'`. Best effort can miss. A measured lossless
+caps, so check the actual dimensions. Inspect `thresholdMet` (and `sizeTargetMet` when `maxOutputBytes` is configured)
+or select `onThresholdFailure: 'throw'` (which rejects if either fails). Best
+effort can miss—returning the smallest SSIM-qualifying over-budget result if
+one exists, or the maximum quality if none met `minSsim`. A measured lossless
 fallback can also miss. Read `actualSsim` and `thresholdMet` at
 `measurementWidth` × `measurementHeight`. The oriented output-size reference
 and decoded WebP are both resized to fit a 512-pixel longest edge by default

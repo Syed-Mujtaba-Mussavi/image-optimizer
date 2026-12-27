@@ -59,10 +59,13 @@ For other languages (Python, Go, Rust, PHP, Java), see the [CLI wrapper examples
   `png` plus `maxOutputBytes`; prior release `0.4.0` is WebP-only), defaults `16 MiB`
   (`maxInputBytes`), `4,194,304` pixels (`maxInputPixels`), `8` variants, `50`
   evaluations; CLI refuses to overwrite existing files.
-- **Best-effort vs strict**: default `best-effort` returns the max-quality
-  output with `thresholdMet: false` (CLI exit `0`) when the target is missed;
-  `throw` rejects with `THRESHOLD_NOT_MET` (CLI exit `1`); `lossless` encodes
-  and measures one lossless fallback.
+- **Best-effort vs strict**: when no candidate meets both targets, default
+  `best-effort` returns the smallest SSIM-qualifying over-budget result
+  (`thresholdMet: true`, `sizeTargetMet: false`) if one exists, or the
+  max-quality output (`thresholdMet: false`) if none met `minSsim` (CLI exit
+  `0` for either failure); `throw` rejects with `THRESHOLD_NOT_MET` (CLI exit
+  `1`) if either `thresholdMet` or `sizeTargetMet` is `false`; `lossless`
+  encodes and measures one lossless fallback.
 
 ### Local pack before publish
 
@@ -79,9 +82,10 @@ node -e "require('sharp')({ create: { width: 320, height: 160, channels: 3, back
 ./node_modules/.bin/image-optimizer-ssim input.png --output output.webp --width 800 --min-ssim 0.98 --on-threshold-failure best-effort --json
 ```
 
-Check both the exit code (`0` success, `1` runtime/input/strict-threshold error,
-`2` option error) and `thresholdMet` in the JSON output, because
-`--on-threshold-failure best-effort` exits `0` even when `thresholdMet` is `false`.
+Check the exit code (`0` success, `1` runtime/input/strict-threshold error,
+`2` option error), `thresholdMet`, and (when `--max-output-bytes` is configured)
+`sizeTargetMet` in the JSON output, because `--on-threshold-failure best-effort`
+exits `0` even when `thresholdMet` or `sizeTargetMet` is `false`.
 
 ## When does automatic WebP quality selection help?
 
@@ -124,7 +128,8 @@ prior release `0.4.0` is WebP-only).
 - **JSON and exit contract**:
   - Exit `0`: single-line JSON on `stdout` (`schemaVersion: 1`, `ok: true`,
     `output`, and optimizer metadata without `buffer`), including honest
-    `best-effort` threshold misses (`thresholdMet: false`). `--help` and
+    `best-effort` SSIM or byte-budget misses (`thresholdMet: false` and/or
+    `sizeTargetMet: false`). `--help` and
     `--version` print plain text by default; `--json --help` and
     `--json --version` print `{ schemaVersion: 1, ok: true, help }` and
     `{ schemaVersion: 1, ok: true, version }`.
@@ -162,7 +167,7 @@ preserved. Widths run sequentially and any rejection rejects the whole call.
 | `maxSsimDimension` | 512 | Longest edge used for measurement, integer 1–1024. Output dimensions are independent of this cap. |
 | `minQuality`, `maxQuality` | 70, 90 | Integers from 1 through 100, minimum ≤ maximum. |
 | `step` | 5 | Positive safe integer. Both endpoints are always tried. |
-| `onThresholdFailure` | `'best-effort'` | If no candidate qualifies, return the maximum quality with `thresholdMet: false`. Use `'throw'` for strict rejection or `'lossless'` to encode and measure one lossless fallback (disallowed for `jpeg` or `lossless: true`). That fallback may also miss. |
+| `onThresholdFailure` | `'best-effort'` | If no candidate meets both targets, return the smallest SSIM-qualifying over-budget result (`sizeTargetMet: false`) if one exists, or the maximum quality (`thresholdMet: false`) if none met `minSsim`. Use `'throw'` for strict rejection on either failure or `'lossless'` to encode and measure one lossless fallback (disallowed for `jpeg` or `lossless: true`). That fallback may also miss. |
 | `lossless` | `format === 'png'` | Direct lossless encode (`false` by default for `webp`/`avif`; disallowed for `jpeg`, always `true` for `png` where `false` is rejected). Omit quality bounds, step and the redundant lossless fallback. A target and `'throw'` still work. |
 | `maxOutputBytes` | unset | (`0.5.0`) Optional positive safe integer byte budget tracked via `sizeTargetMet`; rejects with `THRESHOLD_NOT_MET` when `onThresholdFailure: 'throw'`. |
 | `reuseDecoded` | `false` | (`0.5.0`, `variants()` only) Experimental: decode source once and resize from raw RGBA across widths. |
