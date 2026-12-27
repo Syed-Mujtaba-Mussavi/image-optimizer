@@ -29,7 +29,7 @@ export interface OptimizeOptions<F extends OutputFormat = 'webp'> {
   maxEvaluations?: number;
 }
 
-type VariantOptions<F extends OutputFormat = 'webp'> = Omit<OptimizeOptions<F>, 'width'> & {
+export type VariantOptions<F extends OutputFormat = 'webp'> = Omit<OptimizeOptions<F>, 'width'> & {
   /** Experimental: decode the source once and resize from raw RGBA across widths. */
   reuseDecoded?: boolean;
 };

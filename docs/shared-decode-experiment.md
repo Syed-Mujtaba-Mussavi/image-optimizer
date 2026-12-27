@@ -60,7 +60,7 @@ Measured on Node 24.11 (Linux x64) with Sharp 0.35.6 using 3 warm iterations aft
 Measure on target hardware with:
 
 ```sh
-tsc -p tsconfig.test.json && node build-test/test/shared-decode-benchmark.js
+npx tsc -p tsconfig.test.json && node build-test/test/shared-decode-benchmark.js
 ```
 
 Set `BENCH_ITERS=5` (or another positive integer) to adjust measured warm iterations. The benchmark compares baseline vs `reuseDecoded: true` on synthetic 1200x800 JPEG and PNG inputs across sequential `[800, 480, 240]` widths and reports wall-clock timing, RSS deltas/peaks, output byte equality, sizes, and SSIM deltas.
