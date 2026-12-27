@@ -15,6 +15,7 @@ const DEFAULT_MAX_BODY_BYTES = 24 * 1024 * 1024;
 const DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const DEFAULT_BODY_TIMEOUT_MS = 30_000;
 const DEFAULT_JOB_TIMEOUT_MS = 30_000;
+const DEFAULT_RESPONSE_TIMEOUT_MS = 30_000;
 const DEFAULT_KILL_GRACE_MS = 250;
 const DEFAULT_MAX_CONCURRENT_JOBS = 2;
 const DEFAULT_PORT = 8080;
@@ -464,37 +465,53 @@ function parsePort(value) {
   return num;
 }
 
-function sendJson(req, res, status, payload, extra = {}) {
-  if (res.writableEnded || res.destroyed) return;
-  const body = typeof payload === 'string' ? payload : JSON.stringify(payload);
-  const headers = {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(body, 'utf8'),
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-    ...(extra.headers || {}),
-  };
-  if (extra.closeConnection) {
-    headers.Connection = 'close';
+function formatBoundedErrorBody(code, message, maxResponseBytes) {
+  const safeCode = typeof code === 'string' && code ? code : 'INTERNAL_ERROR';
+  const safeMessage = typeof message === 'string' ? message : String(message ?? '');
+  const full = JSON.stringify({ error: { code: safeCode, message: safeMessage } });
+  if (Buffer.byteLength(full, 'utf8') <= maxResponseBytes) {
+    return full;
   }
-  res.writeHead(status, headers);
-  res.end(body, () => {
-    if (extra.closeConnection && !req.destroyed) {
-      req.destroy();
-    }
-  });
-}
 
-function sendError(req, res, err) {
-  const httpErr = err instanceof HttpError
-    ? err
-    : new HttpError(500, 'INTERNAL_ERROR', 'Internal server error');
-  sendJson(req, res, httpErr.status, {
-    error: { code: httpErr.code, message: httpErr.message },
-  }, {
-    closeConnection: httpErr.closeConnection,
-    headers: httpErr.headers,
-  });
+  const emptyMessageBody = JSON.stringify({ error: { code: safeCode, message: '' } });
+  if (Buffer.byteLength(emptyMessageBody, 'utf8') <= maxResponseBytes) {
+    let lo = 0;
+    let hi = Math.min(safeMessage.length, maxResponseBytes);
+    let best = emptyMessageBody;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      let end = mid;
+      if (end > 0 && end < safeMessage.length) {
+        const prev = safeMessage.charCodeAt(end - 1);
+        const curr = safeMessage.charCodeAt(end);
+        if (prev >= 0xd800 && prev <= 0xdbff && curr >= 0xdc00 && curr <= 0xdfff) {
+          end--;
+        }
+      }
+      const candidateMsg = end < safeMessage.length ? `${safeMessage.slice(0, end)}...` : safeMessage.slice(0, end);
+      const candidate = JSON.stringify({ error: { code: safeCode, message: candidateMsg } });
+      if (Buffer.byteLength(candidate, 'utf8') <= maxResponseBytes) {
+        best = candidate;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return best;
+  }
+
+  const codeOnlyBody = JSON.stringify({ error: { code: safeCode } });
+  if (Buffer.byteLength(codeOnlyBody, 'utf8') <= maxResponseBytes) {
+    return codeOnlyBody;
+  }
+
+  if (maxResponseBytes >= 12) {
+    return '{"error":{}}';
+  }
+  if (maxResponseBytes >= 2) {
+    return '{}';
+  }
+  return '';
 }
 
 function buildWorkerEnv() {
@@ -520,9 +537,47 @@ function createServiceServer(options = {}) {
   const maxResponseBytes = parsePositiveInt(options.maxResponseBytes ?? process.env.MAX_RESPONSE_BYTES ?? DEFAULT_MAX_RESPONSE_BYTES, 'MAX_RESPONSE_BYTES');
   const bodyTimeoutMs = parsePositiveInt(options.bodyTimeoutMs ?? process.env.BODY_TIMEOUT_MS ?? DEFAULT_BODY_TIMEOUT_MS, 'BODY_TIMEOUT_MS');
   const jobTimeoutMs = parsePositiveInt(options.jobTimeoutMs ?? process.env.JOB_TIMEOUT_MS ?? DEFAULT_JOB_TIMEOUT_MS, 'JOB_TIMEOUT_MS');
+  const responseTimeoutMs = parsePositiveInt(options.responseTimeoutMs ?? process.env.RESPONSE_TIMEOUT_MS ?? DEFAULT_RESPONSE_TIMEOUT_MS, 'RESPONSE_TIMEOUT_MS');
   const killGraceMs = parsePositiveInt(options.killGraceMs ?? DEFAULT_KILL_GRACE_MS, 'killGraceMs');
   const maxConcurrentJobs = parsePositiveInt(options.maxConcurrentJobs ?? process.env.MAX_CONCURRENT_JOBS ?? DEFAULT_MAX_CONCURRENT_JOBS, 'MAX_CONCURRENT_JOBS');
   const workerPath = options.workerPath ?? path.join(__dirname, 'worker.cjs');
+
+  function sendJson(req, res, status, payload, extra = {}) {
+    if (res.writableEnded || res.destroyed || res.headersSent) return;
+    const body = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    if (!extra.isBoundedError && Buffer.byteLength(body, 'utf8') > maxResponseBytes) {
+      sendError(req, res, new HttpError(413, 'LIMIT_EXCEEDED', 'Response exceeds maxResponseBytes limit'));
+      return;
+    }
+    const headers = {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(body, 'utf8'),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      ...(extra.headers || {}),
+    };
+    if (extra.closeConnection) {
+      headers.Connection = 'close';
+    }
+    res.writeHead(status, headers);
+    res.end(body, () => {
+      if (extra.closeConnection && !req.destroyed) {
+        req.destroy();
+      }
+    });
+  }
+
+  function sendError(req, res, err) {
+    const httpErr = err instanceof HttpError
+      ? err
+      : new HttpError(500, 'INTERNAL_ERROR', 'Internal server error');
+    const body = formatBoundedErrorBody(httpErr.code, httpErr.message, maxResponseBytes);
+    sendJson(req, res, httpErr.status, body, {
+      closeConnection: httpErr.closeConnection,
+      headers: httpErr.headers,
+      isBoundedError: true,
+    });
+  }
 
   const activeJobs = new Set();
   let inFlightRequests = 0;
@@ -741,6 +796,39 @@ function createServiceServer(options = {}) {
     }
 
     inFlightRequests++;
+    let processingDone = false;
+    let responseDone = Boolean(res.writableFinished || res.destroyed || res.closed);
+    let slotReleased = false;
+    let responseTimer = null;
+
+    function clearResponseTracking() {
+      if (responseTimer) {
+        clearTimeout(responseTimer);
+        responseTimer = null;
+      }
+      res.off('finish', onResponseDone);
+      res.off('close', onResponseDone);
+    }
+
+    function tryReleaseSlot() {
+      if (slotReleased || !processingDone || !responseDone) return;
+      slotReleased = true;
+      clearResponseTracking();
+      inFlightRequests--;
+    }
+
+    function onResponseDone() {
+      if (responseDone) return;
+      responseDone = true;
+      clearResponseTracking();
+      tryReleaseSlot();
+    }
+
+    if (!responseDone) {
+      res.once('finish', onResponseDone);
+      res.once('close', onResponseDone);
+    }
+
     try {
       let bodyBuffer;
       try {
@@ -777,11 +865,30 @@ function createServiceServer(options = {}) {
         }
         sendJson(req, res, 200, serialized);
       } catch (err) {
-        if (err instanceof HttpError && err.status === 499) return;
+        if (err instanceof HttpError && err.status === 499) {
+          if (!res.writableEnded && !res.destroyed) {
+            res.destroy();
+          }
+          return;
+        }
         sendError(req, res, err);
       }
     } finally {
-      inFlightRequests--;
+      processingDone = true;
+      if (res.writableFinished || res.destroyed || res.closed) {
+        responseDone = true;
+      }
+      if (responseDone) {
+        tryReleaseSlot();
+      } else {
+        responseTimer = setTimeout(() => {
+          responseTimer = null;
+          if (!res.destroyed) res.destroy();
+          if (!req.destroyed) req.destroy();
+          onResponseDone();
+        }, responseTimeoutMs);
+        if (typeof responseTimer.unref === 'function') responseTimer.unref();
+      }
     }
   }
 

@@ -255,7 +255,19 @@ func ReadLocalImageBytes(path string) ([]byte, error) {
 	if path == "" || strings.ContainsRune(path, '\x00') || remoteURIRe.MatchString(path) {
 		return nil, errors.New("only local file paths are allowed")
 	}
-	f, err := os.Open(path)
+	// Precheck before open avoids blocking on existing FIFOs, and openRegularCandidate
+	// uses O_NONBLOCK on Unix (with os.Open fallback on !unix) before f.Stat/SameFile checks.
+	preInfo, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !preInfo.Mode().IsRegular() {
+		return nil, errors.New("input path is not a regular file")
+	}
+	if preInfo.Size() <= 0 || preInfo.Size() > MaxInputBytes {
+		return nil, fmt.Errorf("input size %d out of bounds (1..%d)", preInfo.Size(), MaxInputBytes)
+	}
+	f, err := openRegularCandidate(path)
 	if err != nil {
 		return nil, err
 	}
@@ -266,6 +278,9 @@ func ReadLocalImageBytes(path string) ([]byte, error) {
 	}
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("input path is not a regular file")
+	}
+	if !os.SameFile(preInfo, info) {
+		return nil, errors.New("input path changed during open")
 	}
 	if info.Size() <= 0 || info.Size() > MaxInputBytes {
 		return nil, fmt.Errorf("input size %d out of bounds (1..%d)", info.Size(), MaxInputBytes)
@@ -280,6 +295,17 @@ func ReadLocalImageBytes(path string) ([]byte, error) {
 	return data, nil
 }
 
+func wireOptions(options map[string]any) map[string]any {
+	wire := make(map[string]any, len(options))
+	for k, v := range options {
+		if k == "strict" {
+			continue
+		}
+		wire[k] = v
+	}
+	return wire
+}
+
 func Optimize(input []byte, options map[string]any, origin string, timeout time.Duration) (*OutputItem, error) {
 	if len(input) == 0 || len(input) > MaxInputBytes {
 		return nil, fmt.Errorf("input size %d out of bounds", len(input))
@@ -290,7 +316,7 @@ func Optimize(input []byte, options map[string]any, origin string, timeout time.
 	}
 	raw, err := postJSON(origin, "/v1/optimize", map[string]any{
 		"imageBase64": base64.StdEncoding.EncodeToString(input),
-		"options":     opts,
+		"options":     wireOptions(opts),
 	}, timeout)
 	if err != nil {
 		return nil, err
@@ -324,7 +350,7 @@ func Variants(input []byte, widths []int, options map[string]any, origin string,
 	raw, err := postJSON(origin, "/v1/variants", map[string]any{
 		"imageBase64": base64.StdEncoding.EncodeToString(input),
 		"widths":      widths,
-		"options":     opts,
+		"options":     wireOptions(opts),
 	}, timeout)
 	if err != nil {
 		return nil, err
@@ -399,6 +425,14 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		seenWidths := make(map[int]struct{}, len(widths))
+		for _, w := range widths {
+			if _, dup := seenWidths[w]; dup {
+				fmt.Fprintf(os.Stderr, "duplicate CLI width: %d\n", w)
+				os.Exit(1)
+			}
+			seenWidths[w] = struct{}{}
+		}
 		opts := map[string]any{}
 		if len(args) > 4 {
 			if err := json.Unmarshal([]byte(args[4]), &opts); err != nil {
@@ -416,16 +450,28 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if err := os.MkdirAll(args[3], 0755); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		for _, item := range items {
+		seenFiles := make(map[string]struct{}, len(items))
+		outFiles := make([]string, len(items))
+		for i, item := range items {
 			w := item.Width
 			if item.RequestedWidth != nil {
 				w = *item.RequestedWidth
 			}
-			if err := writeExclusive(filepath.Join(args[3], fmt.Sprintf("%d.%s", w, item.Format)), item.Data); err != nil {
+			name := fmt.Sprintf("%d.%s", w, item.Format)
+			key := strings.ToLower(name)
+			if _, dup := seenFiles[key]; dup {
+				fmt.Fprintf(os.Stderr, "duplicate CLI output filename: %s\n", name)
+				os.Exit(1)
+			}
+			seenFiles[key] = struct{}{}
+			outFiles[i] = filepath.Join(args[3], name)
+		}
+		if err := os.MkdirAll(args[3], 0755); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		for i, item := range items {
+			if err := writeExclusive(outFiles[i], item.Data); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}

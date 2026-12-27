@@ -1,3 +1,4 @@
+import { constants as fsConstants } from 'node:fs';
 import { open, writeFile, mkdir } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -228,7 +229,8 @@ export async function readLocalImageBytes(filePath) {
   if (typeof filePath !== 'string' || filePath.length === 0 || filePath.includes('\0') || REMOTE_URI_RE.test(filePath)) {
     throw new Error('Only local file paths are allowed');
   }
-  const fh = await open(filePath, 'r');
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+  const fh = await open(filePath, flags);
   try {
     const info = await fh.stat();
     if (!info.isFile()) {
@@ -259,24 +261,32 @@ export async function readLocalImageBytes(filePath) {
   }
 }
 
-export async function optimize(inputBytes, options = {}, { origin = DEFAULT_ORIGIN, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+function snapshotOptions(options) {
   const opts = options ?? {};
   if (typeof opts !== 'object' || Array.isArray(opts)) {
     throw new Error('options must be an object');
   }
+  return { ...opts };
+}
+
+function wireOptions(opts) {
+  if (!Object.hasOwn(opts, 'strict')) return opts;
+  const { strict: _strict, ...rest } = opts;
+  return rest;
+}
+
+export async function optimize(inputBytes, options = {}, { origin = DEFAULT_ORIGIN, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  const opts = snapshotOptions(options);
   const buf = Buffer.isBuffer(inputBytes) ? inputBytes : Buffer.from(inputBytes);
   if (buf.length === 0 || buf.length > MAX_INPUT_BYTES) {
     throw new Error(`Input size ${buf.length} out of bounds (1..${MAX_INPUT_BYTES})`);
   }
-  const res = await postJson(origin, '/v1/optimize', { imageBase64: buf.toString('base64'), options: opts }, timeoutMs);
+  const res = await postJson(origin, '/v1/optimize', { imageBase64: buf.toString('base64'), options: wireOptions(opts) }, timeoutMs);
   return validateOutputItem(res, opts);
 }
 
 export async function variants(inputBytes, widths, options = {}, { origin = DEFAULT_ORIGIN, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
-  const opts = options ?? {};
-  if (typeof opts !== 'object' || Array.isArray(opts)) {
-    throw new Error('options must be an object');
-  }
+  const opts = snapshotOptions(options);
   const buf = Buffer.isBuffer(inputBytes) ? inputBytes : Buffer.from(inputBytes);
   if (buf.length === 0 || buf.length > MAX_INPUT_BYTES) {
     throw new Error(`Input size ${buf.length} out of bounds (1..${MAX_INPUT_BYTES})`);
@@ -284,7 +294,7 @@ export async function variants(inputBytes, widths, options = {}, { origin = DEFA
   if (!Array.isArray(widths) || widths.length === 0 || !widths.every((w) => Number.isInteger(w) && w > 0)) {
     throw new Error('widths must be a non-empty array of positive integers');
   }
-  const res = await postJson(origin, '/v1/variants', { imageBase64: buf.toString('base64'), widths, options: opts }, timeoutMs);
+  const res = await postJson(origin, '/v1/variants', { imageBase64: buf.toString('base64'), widths, options: wireOptions(opts) }, timeoutMs);
   if (!res || !Array.isArray(res.variants)) {
     throw new Error('Missing variants array in response');
   }
@@ -315,13 +325,22 @@ async function runCli() {
   }
   if (cmd === 'variants' && inputPath && arg2 && arg3) {
     const widths = JSON.parse(arg2);
+    if (!Array.isArray(widths) || widths.length === 0 || !widths.every((w) => Number.isInteger(w) && w > 0)) {
+      throw new Error('widths must be a non-empty array of positive integers');
+    }
+    if (new Set(widths).size !== widths.length) {
+      throw new Error('Duplicate widths are not allowed in CLI variants');
+    }
     const options = arg4 ? JSON.parse(arg4) : {};
     const bytes = await readLocalImageBytes(inputPath);
     const items = await variants(bytes, widths, options, { origin: process.env.SERVICE_ORIGIN || DEFAULT_ORIGIN });
+    const outFiles = items.map((item) => path.join(arg3, `${item.requestedWidth ?? item.width}.${item.format}`));
+    if (new Set(outFiles).size !== outFiles.length) {
+      throw new Error('Duplicate output filenames in CLI variants');
+    }
     await mkdir(arg3, { recursive: true });
-    for (const item of items) {
-      const outFile = path.join(arg3, `${item.requestedWidth ?? item.width}.${item.format}`);
-      await writeFile(outFile, item.data, { flag: 'wx' });
+    for (let i = 0; i < items.length; i += 1) {
+      await writeFile(outFiles[i], items[i].data, { flag: 'wx' });
     }
     console.log(JSON.stringify(items.map(summarizeItem)));
     return;

@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -47,7 +48,7 @@ def synthetic_png_via_sharp(repo_root: Path) -> bytes:
 
 
 def run_synthetic_checks(png: bytes) -> None:
-    state = {"mode": "best_effort_honest", "redirected_hits": 0, "port": 0}
+    state = {"mode": "best_effort_honest", "redirected_hits": 0, "port": 0, "last_options": None}
     png_b64 = base64.b64encode(png).decode("ascii")
 
     class Handler(BaseHTTPRequestHandler):
@@ -57,7 +58,11 @@ def run_synthetic_checks(png: bytes) -> None:
         def do_POST(self):
             length = int(self.headers.get("Content-Length") or "0")
             if length > 0:
-                self.rfile.read(length)
+                raw_req = self.rfile.read(length)
+                try:
+                    state["last_options"] = json.loads(raw_req.decode("utf-8")).get("options")
+                except Exception:
+                    state["last_options"] = None
             if self.path == "/redirected":
                 state["redirected_hits"] += 1
                 self.send_response(200)
@@ -130,12 +135,17 @@ def run_synthetic_checks(png: bytes) -> None:
         assert honest["thresholdMet"] is False
         assert honest["sizeTargetMet"] is False
 
+        honest_false = optimize(png, {"format": "webp", "minSsim": 0.95, "strict": False}, origin=synth_origin)
+        assert honest_false["thresholdMet"] is False
+        assert "strict" not in state["last_options"]
+
         state["mode"] = "strict_422"
         try:
             optimize(png, {"format": "webp", "minSsim": 0.99, "strict": True}, origin=synth_origin)
             raise AssertionError("Expected HTTP 422 strict miss to fail")
         except RuntimeError as exc:
             assert "STRICT_TARGET_MISSED" in str(exc)
+        assert "strict" not in state["last_options"]
 
         state["mode"] = "strict_200_size_miss"
         try:
@@ -143,6 +153,7 @@ def run_synthetic_checks(png: bytes) -> None:
             raise AssertionError("Expected strict size miss to fail")
         except ValueError:
             pass
+        assert "strict" not in state["last_options"]
 
         state["mode"] = "format_mismatch"
         try:
@@ -163,6 +174,54 @@ def run_synthetic_checks(png: bytes) -> None:
         srv.server_close()
 
 
+def run_fifo_read_check(clients_dir: Path) -> None:
+    if os.name != "posix":
+        return
+    with tempfile.TemporaryDirectory(prefix="imgopt-py-fifo-") as tmp:
+        fifo_path = Path(tmp) / "input.fifo"
+        os.mkfifo(fifo_path)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); from client import read_local_image_bytes; read_local_image_bytes(sys.argv[2])",
+                str(clients_dir / "python"),
+                str(fifo_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        assert proc.returncode != 0
+        assert "not a regular file" in proc.stderr.lower()
+
+
+def run_cli_duplicate_width_check(clients_dir: Path, origin: str, png: bytes) -> None:
+    with tempfile.TemporaryDirectory(prefix="imgopt-py-cli-") as tmp:
+        tmp_path = Path(tmp)
+        input_path = tmp_path / "input.png"
+        out_dir = tmp_path / "dup-out"
+        input_path.write_bytes(png)
+        env = dict(os.environ, SERVICE_ORIGIN=origin)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(clients_dir / "python" / "client.py"),
+                "variants",
+                str(input_path),
+                "[32,32]",
+                str(out_dir),
+                '{"format":"webp"}',
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        assert proc.returncode != 0
+        assert not out_dir.exists(), "Output directory must not be created on duplicate CLI widths"
+
+
 def main() -> int:
     for bad in ("http://example.com:8080", "http://user:pass@127.0.0.1:8080", "http://127.0.0.1:8080/path"):
         try:
@@ -179,6 +238,8 @@ def main() -> int:
         except (ValueError, OSError):
             pass
 
+    run_fifo_read_check(clients_dir)
+
     repo_root = clients_dir.parent.parent
     server_path = clients_dir.parent / "server.cjs"
     png = synthetic_png_via_sharp(repo_root)
@@ -192,15 +253,27 @@ def main() -> int:
     try:
         wait_for_health(origin)
 
-        opt = optimize(png, {"format": "webp", "minSsim": 0.9}, origin=origin)
-        assert opt["width"] == 64 and opt["height"] == 64 and opt["format"] == "webp"
-        assert len(opt["data"]) > 0 and opt["actualSsim"] >= 0.9
+        for strict_opt in (None, False, True):
+            opt_opts = {"format": "webp", "minSsim": 0.9}
+            if strict_opt is not None:
+                opt_opts["strict"] = strict_opt
+            opt = optimize(png, opt_opts, origin=origin)
+            assert opt["width"] == 64 and opt["height"] == 64 and opt["format"] == "webp"
+            assert len(opt["data"]) > 0 and opt["actualSsim"] >= 0.9
 
-        vars_out = variants(png, [32, 48], {"format": "webp"}, origin=origin)
-        assert len(vars_out) == 2
-        assert [v["requestedWidth"] for v in vars_out] == [32, 48]
-        for item in vars_out:
-            assert item["format"] == "webp" and len(item["data"]) > 0
+            var_opts = {"format": "webp"}
+            if strict_opt is not None:
+                var_opts["strict"] = strict_opt
+            vars_out = variants(png, [32, 48], var_opts, origin=origin)
+            assert len(vars_out) == 2
+            assert [v["requestedWidth"] for v in vars_out] == [32, 48]
+            for item in vars_out:
+                assert item["format"] == "webp" and len(item["data"]) > 0
+
+        dup_vars = variants(png, [32, 32], {"format": "webp"}, origin=origin)
+        assert len(dup_vars) == 2 and [v["requestedWidth"] for v in dup_vars] == [32, 32]
+
+        run_cli_duplicate_width_check(clients_dir, origin, png)
         print("python-smoke: ok")
         return 0
     finally:

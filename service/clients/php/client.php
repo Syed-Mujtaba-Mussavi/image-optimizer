@@ -186,7 +186,21 @@ function read_local_image_bytes(string $path): string {
     if ($path === '' || str_contains($path, "\0") || preg_match('/^\s*(?:[a-z][a-z0-9+.-]*:\/\/|(?:data|blob|file|php|phar|glob|expect|zip|zlib):)/i', $path)) {
         throw new InvalidArgumentException('Only local file paths are allowed');
     }
-    $fh = @fopen($path, 'rb');
+    // Precheck before fopen avoids blocking on existing FIFOs; POSIX uses 'rbn' (O_NONBLOCK in PHP-8.4
+    // main/streams/plain_wrapper.c) before fstat/dev+ino checks, falling back to 'rb' on Windows.
+    clearstatcache(true, $path);
+    $pre = @stat($path);
+    if ($pre === false) {
+        throw new InvalidArgumentException('Failed to open local input file');
+    }
+    if (($pre['mode'] & 0170000) !== 0100000) {
+        throw new InvalidArgumentException('Input path is not a regular file');
+    }
+    if ($pre['size'] <= 0 || $pre['size'] > MAX_INPUT_BYTES) {
+        throw new InvalidArgumentException('Input file size out of bounds');
+    }
+    $mode = PHP_OS_FAMILY === 'Windows' ? 'rb' : 'rbn';
+    $fh = @fopen($path, $mode);
     if ($fh === false) {
         throw new InvalidArgumentException('Failed to open local input file');
     }
@@ -194,6 +208,9 @@ function read_local_image_bytes(string $path): string {
         $st = fstat($fh);
         if ($st === false || ($st['mode'] & 0170000) !== 0100000) {
             throw new InvalidArgumentException('Input path is not a regular file');
+        }
+        if (PHP_OS_FAMILY !== 'Windows' && ($pre['dev'] !== $st['dev'] || $pre['ino'] !== $st['ino'])) {
+            throw new InvalidArgumentException('Input path changed during open');
         }
         if ($st['size'] <= 0 || $st['size'] > MAX_INPUT_BYTES) {
             throw new InvalidArgumentException('Input file size out of bounds');
@@ -222,13 +239,18 @@ function write_exclusive(string $path, string $data): void {
     }
 }
 
+function wire_options(array $options): object {
+    unset($options['strict']);
+    return (object)$options;
+}
+
 function optimize_image(string $bytes, array $options = [], string $origin = DEFAULT_ORIGIN, int $timeoutMs = DEFAULT_TIMEOUT_MS): array {
     if ($bytes === '' || strlen($bytes) > MAX_INPUT_BYTES) {
         throw new InvalidArgumentException('Input size out of bounds');
     }
     $res = post_json($origin, '/v1/optimize', [
         'imageBase64' => base64_encode($bytes),
-        'options' => (object)$options,
+        'options' => wire_options($options),
     ], $timeoutMs);
     return validate_item($res, $options);
 }
@@ -248,7 +270,7 @@ function image_variants(string $bytes, array $widths, array $options = [], strin
     $res = post_json($origin, '/v1/variants', [
         'imageBase64' => base64_encode($bytes),
         'widths' => array_values($widths),
-        'options' => (object)$options,
+        'options' => wire_options($options),
     ], $timeoutMs);
     if (!isset($res['variants']) || !is_array($res['variants'])) {
         throw new RuntimeException('Missing variants array in response');
@@ -284,15 +306,39 @@ if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
             exit(0);
         }
         if (count($args) >= 4 && $args[0] === 'variants') {
-            $widths = json_decode($args[2], true, 512, JSON_THROW_ON_ERROR);
+            $widths = json_decode($args[2], false, 512, JSON_THROW_ON_ERROR);
+            if (!is_array($widths)) {
+                throw new InvalidArgumentException('widths must be a JSON array');
+            }
+            $seenWidths = [];
+            foreach ($widths as $w) {
+                if (!is_int($w) || $w <= 0) {
+                    throw new InvalidArgumentException('widths must contain positive integers');
+                }
+                if (isset($seenWidths[$w])) {
+                    throw new InvalidArgumentException("Duplicate CLI width: {$w}");
+                }
+                $seenWidths[$w] = true;
+            }
             $opts = isset($args[4]) ? json_decode($args[4], true, 512, JSON_THROW_ON_ERROR) : [];
             $items = image_variants(read_local_image_bytes($args[1]), $widths, $opts, $origin);
+            $seenFiles = [];
+            $outFiles = [];
+            foreach ($items as $item) {
+                $w = $item['requestedWidth'] ?? $item['width'];
+                $name = "{$w}.{$item['format']}";
+                $key = strtolower($name);
+                if (isset($seenFiles[$key])) {
+                    throw new RuntimeException("Duplicate CLI output filename: {$name}");
+                }
+                $seenFiles[$key] = true;
+                $outFiles[] = [$args[3] . DIRECTORY_SEPARATOR . $name, $item['data']];
+            }
             if (!is_dir($args[3]) && !mkdir($args[3], 0755, true) && !is_dir($args[3])) {
                 throw new RuntimeException('Failed to create output directory');
             }
-            foreach ($items as $item) {
-                $w = $item['requestedWidth'] ?? $item['width'];
-                write_exclusive($args[3] . DIRECTORY_SEPARATOR . "{$w}.{$item['format']}", $item['data']);
+            foreach ($outFiles as [$outPath, $data]) {
+                write_exclusive($outPath, $data);
             }
             exit(0);
         }

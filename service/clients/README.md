@@ -45,8 +45,9 @@ python3 service/clients/python/client.py variants ./input.png '[320,640]' ./out-
 ### Go (`net/http`, Go >= 1.21)
 
 ```bash
-cd service/clients/go && go run . optimize ../../input.png ../../out.webp '{"format":"webp","minSsim":0.98}'
-cd service/clients/go && go run . variants ../../input.png '[320,640]' ../../out-dir '{"format":"webp"}'
+(cd service/clients/go && go build . && GOOS=windows GOARCH=amd64 go build -o /tmp/go-client.exe .)
+(cd service/clients/go && go run . optimize ../../../input.png ../../../out.webp '{"format":"webp","minSsim":0.98}')
+(cd service/clients/go && go run . variants ../../../input.png '[320,640]' ../../../out-dir '{"format":"webp"}')
 ```
 
 ### PHP (`curl`, PHP >= 8.1 with `ext-curl` and `ext-json`)
@@ -66,12 +67,20 @@ node service/clients/smoke.mjs
 python3 service/clients/smoke.py
 ```
 
-## Laptop Status & CI Plan (Go / PHP)
+## Smoke Tests & CI (Go & PHP)
 
-- **Go & PHP**: Not run locally here; verify in CI on `ubuntu-latest`:
-  1. Build engine (`npm ci && npm run build`).
-  2. Start `HOST=127.0.0.1 PORT=18080 node service/server.cjs &` and wait for `GET /healthz`.
-  3. Generate a synthetic PNG via `node -e "require('sharp')({create:{width:64,height:64,channels:3,background:{r:20,g:120,b:200}}}).png().toFile('/tmp/smoke.png')"`.
-  4. Run `node service/clients/smoke.mjs` and `python3 service/clients/smoke.py`.
-  5. Run `(cd service/clients/go && go vet ./... && go run . optimize /tmp/smoke.png /tmp/go-out.webp '{"format":"webp"}')` and verify non-empty output + fail on existing `/tmp/go-out.webp`.
-  6. Run `php -l service/clients/php/client.php && php service/clients/php/client.php optimize /tmp/smoke.png /tmp/php-out.webp '{"format":"webp"}'` and verify non-empty output + fail on existing `/tmp/php-out.webp`.
+Run the Go and PHP smoke suite (`service/clients/smoke-go-php.sh`, used in CI on `ubuntu-latest`) against an ephemeral loopback `service/server.cjs` (requires `node`, `go`, and `php` with `ext-curl` and `ext-json`):
+
+```bash
+npm run build
+bash service/clients/smoke-go-php.sh
+```
+
+Manual CI verification steps against a `PORT=18080` instance:
+
+1. Build engine (`npm ci && npm run build`).
+2. Start `HOST=127.0.0.1 PORT=18080 node service/server.cjs &` and wait for `GET /healthz`.
+3. Generate a synthetic PNG via `node -e "require('sharp')({create:{width:64,height:64,channels:3,background:{r:20,g:120,b:200}}}).png().toFile('/tmp/smoke.png')"`.
+4. Run `node service/clients/smoke.mjs` and `python3 service/clients/smoke.py`.
+5. Run `(cd service/clients/go && go vet . && go build -o /tmp/go-client . && GOOS=windows GOARCH=amd64 go build -o /tmp/go-client.exe . && SERVICE_ORIGIN=http://127.0.0.1:18080 /tmp/go-client optimize /tmp/smoke.png /tmp/go-out.webp '{"format":"webp"}')` and verify non-empty output + fail on existing `/tmp/go-out.webp`.
+6. Run `php -l service/clients/php/client.php && SERVICE_ORIGIN=http://127.0.0.1:18080 php service/clients/php/client.php optimize /tmp/smoke.png /tmp/php-out.webp '{"format":"webp"}'` and verify non-empty output + fail on existing `/tmp/php-out.webp`.

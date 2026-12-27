@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const net = require('node:net');
 const childProcess = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const { spawn } = childProcess;
@@ -831,6 +832,12 @@ test('openapi.json matches optimize and variants request/response schemas', asyn
   assert.equal(schemas.OptimizeOptions.properties.width.maximum, 16383);
   assert.equal(schemas.VariantsRequest.properties.widths.items.maximum, 16383);
   assert.deepEqual(schemas.OptimizeResponse.properties.format.enum, ['webp', 'jpeg', 'png', 'avif']);
+  assert.equal(schemas.OptimizeOptions.properties.lossless.type, 'boolean');
+  assert.equal(schemas.OptimizeOptions.properties.lossless.default, undefined);
+  assert.equal(typeof schemas.OptimizeOptions.properties.lossless.description, 'string');
+  assert.equal(schemas.VariantsOptions.properties.lossless.type, 'boolean');
+  assert.equal(schemas.VariantsOptions.properties.lossless.default, undefined);
+  assert.equal(typeof schemas.VariantsOptions.properties.lossless.description, 'string');
   assert.ok(spec.paths['/v1/optimize'].post.responses['422']);
   assert.ok(spec.paths['/v1/variants'].post.responses['422']);
 
@@ -866,4 +873,287 @@ test('openapi.json matches optimize and variants request/response schemas', asyn
   for (const key of Object.keys(variantItem)) {
     assert.equal(variantKeys.has(key), true, `Undocumented variant field: ${key}`);
   }
+});
+
+async function postRawText(url, rawBody, headers = {}) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: rawBody,
+  });
+  const text = await res.text();
+  return { status: res.status, headers: res.headers, text, bytes: Buffer.byteLength(text, 'utf8') };
+}
+
+test('error and metadata responses stay within maxResponseBytes including unknown fields and small configs', async (t) => {
+  const png = await makeSyntheticPng(16, 16);
+  const validB64 = png.toString('base64');
+
+  const srv1024 = await startServer({ host: '127.0.0.1', port: 0, maxResponseBytes: 1024 });
+  t.after(() => srv1024.close());
+
+  const hugeFieldRes = await postRawText(
+    `${srv1024.url}/v1/optimize`,
+    JSON.stringify({ imageBase64: validB64, ['x'.repeat(2048)]: 1 })
+  );
+  assert.equal(hugeFieldRes.status, 400);
+  assert.equal(hugeFieldRes.bytes <= 1024, true);
+  assert.equal(JSON.parse(hugeFieldRes.text).error.code, 'INVALID_INPUT');
+
+  const hugeOptRes = await postRawText(
+    `${srv1024.url}/v1/optimize`,
+    JSON.stringify({ imageBase64: validB64, options: { ['y'.repeat(2048)]: 1 } })
+  );
+  assert.equal(hugeOptRes.status, 400);
+  assert.equal(hugeOptRes.bytes <= 1024, true);
+  assert.equal(JSON.parse(hugeOptRes.text).error.code, 'INVALID_OPTIONS');
+
+  const srvSmall = await startServer({ host: '127.0.0.1', port: 0, maxResponseBytes: 64 });
+  t.after(() => srvSmall.close());
+
+  const smallErrRes = await postRawText(
+    `${srvSmall.url}/v1/optimize`,
+    JSON.stringify({ imageBase64: validB64, ['z'.repeat(2048)]: 1 })
+  );
+  assert.equal(smallErrRes.status, 400);
+  assert.equal(smallErrRes.bytes <= 64, true);
+  assert.equal(JSON.parse(smallErrRes.text).error.code, 'INVALID_INPUT');
+
+  const utf8ErrRes = await postRawText(
+    `${srvSmall.url}/v1/optimize`,
+    JSON.stringify({ imageBase64: validB64, ['\u{1F680}'.repeat(50)]: 1 })
+  );
+  assert.equal(utf8ErrRes.status, 400);
+  assert.equal(utf8ErrRes.bytes <= 64, true);
+  assert.equal(JSON.parse(utf8ErrRes.text).error.code, 'INVALID_INPUT');
+
+  const verRes = await fetch(`${srvSmall.url}/version`);
+  const verText = await verRes.text();
+  assert.equal(verRes.status, 413);
+  assert.equal(Buffer.byteLength(verText, 'utf8') <= 64, true);
+  assert.equal(JSON.parse(verText).error.code, 'LIMIT_EXCEEDED');
+
+  const srvTiny = await startServer({ host: '127.0.0.1', port: 0, maxResponseBytes: 40 });
+  t.after(() => srvTiny.close());
+
+  const tinyErrRes = await postRawText(
+    `${srvTiny.url}/v1/optimize`,
+    JSON.stringify({ imageBase64: validB64, ['t'.repeat(256)]: 1 })
+  );
+  assert.equal(tinyErrRes.status, 400);
+  assert.equal(tinyErrRes.bytes <= 40, true);
+  assert.equal(JSON.parse(tinyErrRes.text).error.code, 'INVALID_INPUT');
+});
+
+test('slow-reader pending writes hold slot until finish, deadline, or disconnect and recover once', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'imgopt-slowwrite-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const LARGE_B64_BYTES = 8 * 1024 * 1024;
+  const pidFile = path.join(tmpDir, 'worker.pid');
+  const stubWorker = path.join(tmpDir, 'stub-worker.cjs');
+  fs.writeFileSync(
+    stubWorker,
+    `const fs = require('node:fs');
+    const pidFile = ${JSON.stringify(pidFile)};
+    process.once('message', () => {
+      const first = !fs.existsSync(pidFile);
+      if (first) fs.writeFileSync(pidFile, String(process.pid));
+      process.send({
+        ok: true,
+        result: {
+          dataBase64: first ? 'A'.repeat(${LARGE_B64_BYTES}) : '',
+          format: 'webp', width: 1, height: 1, quality: 80, lossless: false,
+          ssim: 1, actualSsim: 1, measurementWidth: 1, measurementHeight: 1,
+          targetSsim: 0.98, thresholdMet: true, sizeTargetMet: true,
+          originalSize: 1, optimizedSize: 1, bytesSaved: 0, compressionPercentage: 0,
+          compressionRatio: 1, inputFormat: 'png', durationMs: 1, evaluations: 1,
+        },
+      }, () => process.exit(0));
+    });`
+  );
+
+  function withTimeout(promise, ms, label) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms waiting for ${label}`)), ms);
+      promise.then(
+        (val) => { clearTimeout(timer); resolve(val); },
+        (err) => { clearTimeout(timer); reject(err); }
+      );
+    });
+  }
+
+  async function waitForWorkerExit(srv, timeoutMs = 3000) {
+    const pid = Number(await waitForFile(pidFile, timeoutMs));
+    await waitForExit(pid, timeoutMs);
+    await waitForCondition(() => srv.getActiveJobCount() === 0, timeoutMs, 'active job count 0');
+  }
+
+  async function waitForCondition(predicate, timeoutMs, label) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`);
+  }
+
+  function openPausedPost(port, body) {
+    const sock = net.connect({ host: '127.0.0.1', port });
+    sock.pause();
+    sock.on('error', () => {});
+
+    const connected = new Promise((resolve, reject) => {
+      sock.once('error', reject);
+      sock.once('connect', () => {
+        sock.off('error', reject);
+        sock.pause();
+        const header =
+          `POST /v1/optimize HTTP/1.1\r\n` +
+          `Host: 127.0.0.1:${port}\r\n` +
+          `Content-Type: application/json\r\n` +
+          `Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n` +
+          `Connection: close\r\n\r\n`;
+        sock.write(header + body);
+        resolve();
+      });
+    });
+
+    function drainResponse() {
+      if (sock.destroyed) return Promise.reject(new Error('Client socket already destroyed'));
+      return new Promise((resolve, reject) => {
+        const chunks = [];
+        let settled = false;
+        const fail = (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+        sock.on('data', (c) => chunks.push(c));
+        sock.once('error', fail);
+        sock.once('end', () => {
+          if (settled) return;
+          settled = true;
+          try {
+            const rawBuf = Buffer.concat(chunks);
+            const sepIdx = rawBuf.indexOf('\r\n\r\n');
+            if (sepIdx === -1) throw new Error('Malformed HTTP response');
+            const headStr = rawBuf.subarray(0, sepIdx).toString('latin1');
+            const firstLineEnd = headStr.indexOf('\r\n');
+            const statusLine = firstLineEnd === -1 ? headStr : headStr.slice(0, firstLineEnd);
+            const statusMatch = /^HTTP\/1\.\d (\d{3})\b/.exec(statusLine);
+            if (!statusMatch) throw new Error(`Invalid HTTP status line: ${statusLine}`);
+            const bodyStr = rawBuf.subarray(sepIdx + 4).toString('utf8');
+            resolve({ status: Number(statusMatch[1]), json: bodyStr ? JSON.parse(bodyStr) : null });
+          } catch (err) {
+            reject(err);
+          }
+        });
+        sock.once('close', () => {
+          if (!settled) fail(new Error('Socket closed before HTTP response ended'));
+        });
+        sock.resume();
+      });
+    }
+
+    return {
+      connected,
+      drainResponse,
+      destroy: () => { if (!sock.destroyed) sock.destroy(); },
+    };
+  }
+
+  const png = await makeSyntheticPng(16, 16);
+  const body = JSON.stringify({ imageBase64: png.toString('base64') });
+
+  async function runSlowReaderCase(label, responseTimeoutMs, onPending) {
+    fs.rmSync(pidFile, { force: true });
+    const srv = await startServer({
+      host: '127.0.0.1',
+      port: 0,
+      maxConcurrentJobs: 1,
+      responseTimeoutMs,
+      workerPath: stubWorker,
+    });
+    let resolveFirstRes;
+    const firstResPromise = new Promise((r) => { resolveFirstRes = r; });
+    srv.server.once('request', (_req, res) => resolveFirstRes(res));
+
+    const client1 = openPausedPost(srv.port, body);
+    try {
+      await withTimeout(client1.connected, 5000, `${label} connect`);
+      const firstRes = await withTimeout(firstResPromise, 5000, `${label} request observer`);
+      const firstResClosed = new Promise((r) => {
+        if (firstRes.closed || firstRes.destroyed) r();
+        else firstRes.once('close', r);
+      });
+
+      await waitForWorkerExit(srv, 3000);
+      await waitForCondition(
+        () => firstRes.headersSent && !firstRes.writableFinished && Boolean(firstRes.socket && firstRes.socket.writableLength > 0),
+        3000,
+        `${label} pending write`
+      );
+      assert.equal(srv.getActiveJobCount(), 0);
+      assert.equal(firstRes.writableFinished, false);
+      assert.equal(firstRes.socket.writableLength > 0, true);
+
+      const r2 = await withTimeout(postRaw(`${srv.url}/v1/optimize`, body), 5000, `${label} saturation`);
+      assert.equal(r2.status, 503);
+      assert.equal(r2.json.error.code, 'SERVICE_UNAVAILABLE');
+
+      await onPending({ client1, firstRes, firstResClosed });
+
+      const r3 = await withTimeout(postRaw(`${srv.url}/v1/optimize`, body), 5000, `${label} recovery`);
+      assert.equal(r3.status, 200);
+    } finally {
+      client1.destroy();
+      await srv.close();
+    }
+  }
+
+  await runSlowReaderCase('finish', 10_000, async ({ client1 }) => {
+    const r1 = await withTimeout(client1.drainResponse(), 5000, 'finish r1 drain');
+    assert.equal(r1.status, 200);
+    assert.equal(r1.json.dataBase64.length, LARGE_B64_BYTES);
+  });
+
+  await runSlowReaderCase('deadline', 500, async ({ client1, firstRes, firstResClosed }) => {
+    await withTimeout(firstResClosed, 5000, 'deadline res close');
+    assert.equal(firstRes.destroyed, true);
+    client1.destroy();
+  });
+
+  await runSlowReaderCase('disconnect', 10_000, async ({ client1, firstResClosed }) => {
+    client1.destroy();
+    await withTimeout(firstResClosed, 5000, 'disconnect res close');
+  });
+});
+
+test('png lossless defaults to true when omitted and rejects explicit lossless false with 400', async (t) => {
+  const srv = await startServer({ host: '127.0.0.1', port: 0 });
+  t.after(() => srv.close());
+
+  const png = await makeSyntheticPng(16, 16);
+  const imageBase64 = png.toString('base64');
+
+  const optDefault = await postRaw(`${srv.url}/v1/optimize`, JSON.stringify({ imageBase64, options: { format: 'png' } }));
+  assert.equal(optDefault.status, 200);
+  assert.equal(optDefault.json.format, 'png');
+  assert.equal(optDefault.json.lossless, true);
+  await assertEncodedFormat(Buffer.from(optDefault.json.dataBase64, 'base64'), 'png');
+
+  const optFalse = await postRaw(`${srv.url}/v1/optimize`, JSON.stringify({ imageBase64, options: { format: 'png', lossless: false } }));
+  assert.equal(optFalse.status, 400);
+  assert.equal(optFalse.json.error.code, 'INVALID_OPTIONS');
+
+  const varsDefault = await postRaw(`${srv.url}/v1/variants`, JSON.stringify({ imageBase64, widths: [16], options: { format: 'png' } }));
+  assert.equal(varsDefault.status, 200);
+  assert.equal(varsDefault.json.variants[0].format, 'png');
+  assert.equal(varsDefault.json.variants[0].lossless, true);
+  await assertEncodedFormat(Buffer.from(varsDefault.json.variants[0].dataBase64, 'base64'), 'png');
+
+  const varsFalse = await postRaw(`${srv.url}/v1/variants`, JSON.stringify({ imageBase64, widths: [16], options: { format: 'png', lossless: false } }));
+  assert.equal(varsFalse.status, 400);
+  assert.equal(varsFalse.json.error.code, 'INVALID_OPTIONS');
 });
