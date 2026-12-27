@@ -4,7 +4,6 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const { createRequire } = require('node:module');
-const os = require('node:os');
 const path = require('node:path');
 
 function parseArgs(argv) {
@@ -168,7 +167,8 @@ async function main() {
   const cliEntry = path.resolve(path.dirname(optPkgPath), binRel);
   assert(fs.existsSync(cliEntry), `Missing CLI entrypoint: ${cliEntry}`);
 
-  const cliTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'img-opt-cli-smoke-'));
+  const cliTmpDir = fs.mkdtempSync(path.join(process.cwd(), 'img-opt-cli-smoke-'));
+  let cliErr;
   try {
     const inputPath = path.join(cliTmpDir, 'input.png');
     const outputPath = path.join(cliTmpDir, 'output.webp');
@@ -198,11 +198,22 @@ async function main() {
 
     assert(fs.existsSync(outputPath), 'Expected CLI output .webp file to exist');
     assert(fs.statSync(outputPath).size > 0, 'Expected CLI output .webp file to be non-empty');
-    const outputMeta = await sharp(outputPath).metadata();
+    const outputMeta = await sharp(fs.readFileSync(outputPath)).metadata();
     assert.strictEqual(outputMeta.format, 'webp');
     assert.strictEqual(outputMeta.width, 64);
+  } catch (err) {
+    cliErr = err;
+    throw err;
   } finally {
-    fs.rmSync(cliTmpDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(cliTmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (cleanupErr) {
+      if (cliErr) {
+        console.error('Failed to clean up CLI temp dir after test failure:', cleanupErr);
+      } else {
+        throw cleanupErr;
+      }
+    }
   }
 
   process.stdout.write(
