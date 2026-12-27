@@ -1,6 +1,6 @@
 # Advanced Optimization & Multi-Format Contract
 
-> **Development-Only Notice:** The multi-format (`avif`, `jpeg`, `png`), quality-grid, byte-budget, and CLI options documented here apply to unreleased local development code only. They are **not** published in released `image-optimizer-ssim@0.4.0` (which supports WebP-only CLI/public behavior). Do not rely on these options against published `0.4.0`.
+> **Release Notice (`0.5.0`):** The multi-format (`avif`, `jpeg`, `png`), quality-grid, byte-budget, `reuseDecoded`, and CLI options documented here apply to `image-optimizer-ssim@0.5.0`. Prior release `0.4.0` supports WebP-only CLI/public behavior; do not rely on these options against `0.4.0`. Before `0.5.0` is published on npm, test from a local pack; install `image-optimizer-ssim@0.5.0` once registry availability is verified.
 
 ## Core API Contract (`src/index.ts`)
 
@@ -29,7 +29,7 @@
 
 Includes `buffer`, `format`, `width`, `height`, `quality` (`100` when lossless), `lossless`, `ssim`, `actualSsim`, `measurementWidth`, `measurementHeight`, `targetSsim`, `thresholdMet`, `sizeTargetMet` (`true` when `maxOutputBytes` is unset or `optimizedSize <= maxOutputBytes`), `originalSize`, `optimizedSize`, `bytesSaved`, `compressionPercentage`, `compressionRatio`, `inputFormat`, `durationMs`, `evaluations`.
 
-`variants(input, widths, options)` runs `optimize` sequentially per width and prepends `requestedWidth` to each result.
+`variants(input, widths, options)` runs `optimize` sequentially per width and prepends `requestedWidth` to each result. `VariantOptions` also accepts experimental `reuseDecoded?: boolean` (default `false`) to decode the source once and resize from raw RGBA across widths.
 
 `OptimizerError` codes: `INVALID_INPUT`, `INVALID_OPTIONS`, `UNSUPPORTED_FORMAT`, `LIMIT_EXCEEDED`, `THRESHOLD_NOT_MET`, `PROCESSING_FAILED`.
 
