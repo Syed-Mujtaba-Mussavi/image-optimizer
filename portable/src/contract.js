@@ -105,6 +105,9 @@ export function normalizeOptions(raw = {}) {
   const timeoutMs = raw.timeoutMs == null
     ? LIMITS.defaultTimeoutMs
     : parsePositiveInt(raw.timeoutMs, 'timeoutMs');
+  if (timeoutMs > 2_147_483_647) {
+    throw new EngineError('INVALID_OPTION', 'timeoutMs must be <= 2147483647');
+  }
 
   const rawQualities = raw.qualities ?? LIMITS.defaultQualities;
   if (!Array.isArray(rawQualities) || rawQualities.length === 0 || rawQualities.length > LIMITS.maxQualities) {
@@ -134,6 +137,46 @@ export function normalizeOptions(raw = {}) {
   };
 }
 
+function scanEntropyCodedData(bytes, scanStart) {
+  let offset = scanStart;
+  let hasEntropyData = false;
+  while (offset < bytes.length) {
+    if (bytes[offset] !== 0xff) {
+      hasEntropyData = true;
+      offset += 1;
+      continue;
+    }
+
+    let markerPos = offset + 1;
+    while (markerPos < bytes.length && bytes[markerPos] === 0xff) {
+      markerPos += 1;
+    }
+    if (markerPos >= bytes.length) {
+      throw new EngineError('MALFORMED_JPEG', 'Truncated marker in JPEG scan data');
+    }
+
+    const scanMarker = bytes[markerPos];
+    if (scanMarker === 0x00) {
+      if (markerPos !== offset + 1) {
+        throw new EngineError('MALFORMED_JPEG', 'Invalid 0xFF fill before 0x00 in JPEG scan data');
+      }
+      hasEntropyData = true;
+      offset += 2;
+      continue;
+    }
+    if (scanMarker >= 0xd0 && scanMarker <= 0xd7) {
+      offset = markerPos + 1;
+      continue;
+    }
+    if (!hasEntropyData) {
+      throw new EngineError('MALFORMED_JPEG', 'Empty JPEG scan data');
+    }
+    return offset;
+  }
+
+  throw new EngineError('MALFORMED_JPEG', 'Truncated JPEG scan data before EOI');
+}
+
 export function inspectJpegHeader(input, options = normalizeOptions()) {
   const bytes = toUint8Array(input);
   if (bytes.byteLength < 4) {
@@ -152,6 +195,7 @@ export function inspectJpegHeader(input, options = normalizeOptions()) {
 
   let offset = 2;
   let sof = null;
+  const coveredComponents = new Set();
 
   while (offset < bytes.length) {
     if (bytes[offset] !== 0xff) {
@@ -171,8 +215,26 @@ export function inspectJpegHeader(input, options = normalizeOptions()) {
     if (marker === 0x01) {
       continue;
     }
-    if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) {
-      throw new EngineError('MALFORMED_JPEG', `Unexpected standalone marker 0x${marker.toString(16)} before scan`);
+    if (marker === 0xd9) {
+      if (sof === null || coveredComponents.size === 0) {
+        throw new EngineError('MALFORMED_JPEG', 'Unexpected EOI marker before scan');
+      }
+      if (coveredComponents.size !== sof.components) {
+        throw new EngineError('MALFORMED_JPEG', 'Incomplete component coverage in JPEG scans');
+      }
+      if (offset < bytes.length) {
+        throw new EngineError('MALFORMED_JPEG', 'Trailing bytes after JPEG EOI marker');
+      }
+      return {
+        width: sof.width,
+        height: sof.height,
+        precision: sof.precision,
+        components: sof.components,
+        byteLength: bytes.byteLength,
+      };
+    }
+    if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7)) {
+      throw new EngineError('MALFORMED_JPEG', `Unexpected standalone marker 0x${marker.toString(16)} outside scan`);
     }
 
     if (offset + 2 > bytes.length) {
@@ -234,18 +296,50 @@ export function inspectJpegHeader(input, options = normalizeOptions()) {
           { width, height, pixels, maxPixels: options.maxPixels, maxDimension: options.maxDimension }
         );
       }
-      sof = { width, height, precision, components };
+      const componentIds = new Set();
+      for (let i = 0; i < components; i += 1) {
+        const compId = bytes[payloadStart + 6 + i * 3];
+        if (componentIds.has(compId)) {
+          throw new EngineError('MALFORMED_JPEG', `Duplicate component ID ${compId} in SOF0`);
+        }
+        componentIds.add(compId);
+      }
+      sof = { width, height, precision, components, componentIds };
     } else if (marker === 0xda) {
       if (sof === null) {
         throw new EngineError('MALFORMED_JPEG', 'SOS marker encountered before SOF0');
       }
-      return { ...sof, byteLength: bytes.byteLength };
+      if (segLen < 8) {
+        throw new EngineError('MALFORMED_JPEG', 'SOS marker too short');
+      }
+      const ns = bytes[payloadStart];
+      if (ns < 1 || ns > sof.components || segLen !== 6 + ns * 2) {
+        throw new EngineError('MALFORMED_JPEG', 'Invalid SOS component count or segment length');
+      }
+      for (let i = 0; i < ns; i += 1) {
+        const compId = bytes[payloadStart + 1 + i * 2];
+        if (!sof.componentIds.has(compId)) {
+          throw new EngineError('MALFORMED_JPEG', `Unknown SOS component selector ${compId}`);
+        }
+        if (coveredComponents.has(compId)) {
+          throw new EngineError('MALFORMED_JPEG', `Duplicate scan coverage for component ${compId}`);
+        }
+        coveredComponents.add(compId);
+      }
+      const ss = bytes[payloadStart + 1 + ns * 2];
+      const se = bytes[payloadStart + 1 + ns * 2 + 1];
+      const ahAl = bytes[payloadStart + 1 + ns * 2 + 2];
+      if (ss !== 0 || se !== 63 || ahAl !== 0) {
+        throw new EngineError('MALFORMED_JPEG', 'Invalid SOS parameters for baseline JPEG');
+      }
+      offset = scanEntropyCodedData(bytes, nextOffset);
+      continue;
     }
 
     offset = nextOffset;
   }
 
-  throw new EngineError('MALFORMED_JPEG', 'JPEG header ended without SOS marker');
+  throw new EngineError('MALFORMED_JPEG', 'JPEG ended without EOI marker');
 }
 
 export function hasWebpSignature(input) {

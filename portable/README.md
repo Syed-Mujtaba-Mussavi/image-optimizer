@@ -10,12 +10,12 @@ Isolated browser-side proof of concept replacing Sharp for a narrow static image
 
 ## Scope & Limits
 
-- **Input**: Static baseline 8-bit 3-component JPEG (`SOF0`) only; default caps are `4 MiB` (`maxSourceBytes`), `1 MP` / `1,000,000` pixels (`maxPixels`), and `4096` px max edge (`maxDimension`).
-- **Rejected before decode**: Malformed JPEG markers/lengths, `APP1` (EXIF/XMP), `APP2` (ICC profiles), progressive (`SOF2`) and all non-baseline SOF markers, non-8-bit precision, non-3-component images (e.g., grayscale or CMYK), and zero-dimension headers.
+- **Input**: Static baseline 8-bit 3-component JPEG (`SOF0`) only, with valid `EOI` and no trailing bytes; default caps are `4 MiB` (`maxSourceBytes`), `1 MP` / `1,000,000` pixels (`maxPixels`), and `4096` px max edge (`maxDimension`).
+- **Rejected before decode**: Malformed JPEG markers/lengths, `APP1` (EXIF/XMP), `APP2` (ICC profiles), progressive (`SOF2`) and all non-baseline SOF markers, non-8-bit precision, non-3-component images (e.g., grayscale or CMYK), zero-dimension headers, incomplete/empty/restart-only scans, missing `EOI`, and trailing bytes after `EOI`.
 - **Output**: WebP only (`RIFF`/`WEBP`), with optional `maxWidth` downscaling without enlarging.
 - **Selection**: Up to `5` candidate qualities (default `[50, 62, 74, 84, 92]`), evaluated on luminance SSIM at longest edge `<= 256` against decoded WebP output; selects the smallest qualifying byte length.
 - **No silent fallback**: `strict` mode (default) throws `THRESHOLD_MISS` if targets are missed instead of falling back to `best-effort`, original JPEG, Canvas, Sharp, or remote uploads.
-- **Hard worker timeout**: `optimizeInWorker` terminates the Web Worker and rejects with `TIMEOUT` after `timeoutMs` (default `15000` ms).
+- **Hard worker timeout**: `optimizeInWorker` terminates the Web Worker and rejects with `TIMEOUT` after `timeoutMs` (integer in `1..2147483647` ms, default `15000` ms).
 - **Synthetic test only**: Smoke checks exercise synthetic canvas-generated JPEGs and crafted headers only.
 
 ## Optional PoC Dependencies & Licenses
