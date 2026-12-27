@@ -1,9 +1,10 @@
 # image-optimizer-ssim
 
-SSIM-guided WebP compression for Node.js, TypeScript, and the JSON CLI
+SSIM-guided image compression for Node.js, TypeScript, and the JSON CLI
 (`image-optimizer-ssim`), built on Sharp. Convert static image Buffers or files
-(JPEG, PNG, WebP, GIF, TIFF, HEIF, AVIF) to WebP, or generate responsive WebP
-widths, with measured SSIM quality targets.
+(JPEG, PNG, WebP, GIF, TIFF, HEIF, AVIF) to WebP by default—or opt-in AVIF,
+JPEG, or lossless PNG in `0.5.0`—and generate responsive widths
+with measured SSIM quality targets.
 
 [Website](https://image-optimizer.mohammadhojjat.com/) ·
 [npm](https://www.npmjs.com/package/image-optimizer-ssim) ·
@@ -12,10 +13,10 @@ widths, with measured SSIM quality targets.
 
 ## Install
 
-> **Candidate pending publication (`0.4.0`):** `image-optimizer-ssim@0.4.0` is not yet published on npm; use [Local pack before publish](#local-pack-before-publish) to test from a checkout.
+> **Version `0.5.0`:** These docs describe `image-optimizer-ssim@0.5.0` (adding opt-in AVIF, JPEG, lossless PNG, `maxOutputBytes`, and `reuseDecoded`; prior release `0.4.0` is WebP-only). Install `@0.5.0` once registry availability is verified, or use [Local pack before publish](#local-pack-before-publish) before publishing to test `0.5.0` from a checkout.
 
 ```sh
-npm install image-optimizer-ssim@^0.4.0 sharp@0.35.6
+npm install image-optimizer-ssim@0.5.0 sharp@0.35.6
 ```
 
 Breaking floor from `0.3.x`: requires Node.js `>=20.9.0`, `sharp >=0.35.6` (exact modern pin `sharp@0.35.6`), and a Sharp-supported native platform (see [migration notes](docs/secure-sharp-migration.md)). Upgrading `sharp` addresses known `sharp@0.33.5` advisories (`GHSA-f88m-g3jw-g9cj`, `GHSA-rgj7-g3m4-5g8c`, `GHSA-wq5f-xc86-pv6w`) rather than guaranteeing universal safety; the tested legacy pinned `sharp@0.33.5` is affected by known vulnerabilities and is for trusted synthetic reproducibility only, not recommended for untrusted data or production.
@@ -54,9 +55,10 @@ npx image-optimizer-ssim input.png --output output.webp --width 800 --min-ssim 0
 For other languages (Python, Go, Rust, PHP, Java), see the [CLI wrapper examples](https://github.com/mohammadhojjat-dev/image-optimizer/tree/main/examples); these are thin CLI wrappers, not native SDKs.
 
 - **Limits**: static inputs only (animation, multi-page, and vector inputs are
-  rejected), WebP output only, defaults `16 MiB` (`maxInputBytes`), `4,194,304`
-  pixels (`maxInputPixels`), `8` variants, `50` evaluations; CLI refuses to
-  overwrite existing files.
+  rejected), WebP output by default (`0.5.0` adds opt-in `avif`, `jpeg`, and
+  `png` plus `maxOutputBytes`; prior release `0.4.0` is WebP-only), defaults `16 MiB`
+  (`maxInputBytes`), `4,194,304` pixels (`maxInputPixels`), `8` variants, `50`
+  evaluations; CLI refuses to overwrite existing files.
 - **Best-effort vs strict**: default `best-effort` returns the max-quality
   output with `thresholdMet: false` (CLI exit `0`) when the target is missed;
   `throw` rejects with `THRESHOLD_NOT_MET` (CLI exit `1`); `lossless` encodes
@@ -104,18 +106,28 @@ export async function makeSizes(input: Buffer) {
 
 ## CLI (`image-optimizer-ssim`)
 
-Run `image-optimizer-ssim <input> --output <path.webp>` (installed locally or
-via `npx image-optimizer-ssim` after publication).
+Run `image-optimizer-ssim <input> --output <path>` (installed locally, or via
+`npx image-optimizer-ssim@0.5.0` once published to npm; before publishing, use
+[Local pack before publish](#local-pack-before-publish) to test `0.5.0`, as
+prior release `0.4.0` is WebP-only).
 
 - **Arguments**: one existing regular input file (up to 16 MiB) and one
-  `--output <path.webp>` destination. Optional `--width` (`1..16383`),
-  `--min-ssim` (`0..1`), `--on-threshold-failure` (`best-effort | lossless | throw`),
-  `--json` (default), `--help`. Duplicate or unknown options are rejected.
+  `--output <path>` destination (suffix must match `--format`: `.webp`, `.avif`,
+  `.jpg`/`.jpeg`, `.png`). Optional `--width` (`1..16383` for `webp`,
+  `1..65535` for `avif`/`jpeg`, `1..MAX_SAFE_INTEGER` for `png`), `--min-ssim`
+  (`0..1`), `--on-threshold-failure` (`best-effort | lossless | throw`),
+  `--json` (default), `--help`; `0.5.0` adds `--format <webp|avif|jpeg|png>`
+  (default `webp`), `--min-quality`, `--max-quality`, `--step`, `--lossless`
+  (default for `png`, disallowed for `jpeg`), `--max-output-bytes`, and
+  `--version` (prior release `0.4.0` is WebP-only without these flags). Duplicate or
+  unknown options are rejected.
 - **JSON and exit contract**:
   - Exit `0`: single-line JSON on `stdout` (`schemaVersion: 1`, `ok: true`,
     `output`, and optimizer metadata without `buffer`), including honest
-    `best-effort` threshold misses (`thresholdMet: false`). `--help` prints
-    human usage text; `--json --help` prints `{ schemaVersion: 1, ok: true, help }`.
+    `best-effort` threshold misses (`thresholdMet: false`). `--help` and
+    `--version` print plain text by default; `--json --help` and
+    `--json --version` print `{ schemaVersion: 1, ok: true, help }` and
+    `{ schemaVersion: 1, ok: true, version }`.
   - Exit `1`: runtime, input, limit, filesystem, or strict threshold failure;
     single-line JSON on `stderr` (`schemaVersion: 1`, `ok: false`,
     `error: { code, message }`) and empty `stdout`.
@@ -144,21 +156,26 @@ preserved. Widths run sequentially and any rejection rejects the whole call.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `width` | original | Integer 1–16383, applied after EXIF orientation. Keeps aspect ratio, never enlarges. |
+| `format` | `'webp'` | (`0.5.0`) Output codec: `'webp'`, `'avif'`, `'jpeg'`, or `'png'`. |
+| `width` | original | Integer `1..16383` (`webp`), `1..65535` (`avif`/`jpeg`), or `MAX_SAFE_INTEGER` (`png`), applied after EXIF orientation. Keeps aspect ratio, never enlarges. |
 | `minSsim` | 0.98 | Finite target from 0 through 1 at the measurement dimensions. |
 | `maxSsimDimension` | 512 | Longest edge used for measurement, integer 1–1024. Output dimensions are independent of this cap. |
 | `minQuality`, `maxQuality` | 70, 90 | Integers from 1 through 100, minimum ≤ maximum. |
 | `step` | 5 | Positive safe integer. Both endpoints are always tried. |
-| `onThresholdFailure` | `'best-effort'` | If no candidate qualifies, return the maximum quality with `thresholdMet: false`. Use `'throw'` for strict rejection or `'lossless'` to encode and measure one lossless fallback. That fallback may also miss. |
-| `lossless` | false | Direct lossless WebP. Omit quality bounds, step and the redundant lossless fallback. A target and `'throw'` still work. |
+| `onThresholdFailure` | `'best-effort'` | If no candidate qualifies, return the maximum quality with `thresholdMet: false`. Use `'throw'` for strict rejection or `'lossless'` to encode and measure one lossless fallback (disallowed for `jpeg` or `lossless: true`). That fallback may also miss. |
+| `lossless` | `format === 'png'` | Direct lossless encode (`false` by default for `webp`/`avif`; disallowed for `jpeg`, always `true` for `png` where `false` is rejected). Omit quality bounds, step and the redundant lossless fallback. A target and `'throw'` still work. |
+| `maxOutputBytes` | unset | (`0.5.0`) Optional positive safe integer byte budget tracked via `sizeTargetMet`; rejects with `THRESHOLD_NOT_MET` when `onThresholdFailure: 'throw'`. |
+| `reuseDecoded` | `false` | (`0.5.0`, `variants()` only) Experimental: decode source once and resize from raw RGBA across widths. |
 | `maxInputBytes` | 16,777,216 | Encoded input bytes. |
 | `maxInputPixels` | 4,194,304 | Source width × height before resizing, enforced by Sharp. |
 | `maxVariants` | 8 | Number of requested widths including duplicates. |
 | `maxEvaluations` | 50 | Worst-case encodes across the entire call. Five per width by default, six with lossless fallback, one for direct lossless. Over-budget calls reject before decoding. |
 
-All four limits are positive safe integers. The result contains `buffer`,
-`format` (always `'webp'`), actual `width` and `height`, `quality` (100 for
-lossless), and `lossless` to distinguish lossy quality 100. `ssim` and
+All limit options are positive safe integers. The result contains `buffer`,
+`format` (`'webp'` by default, or `'avif' | 'jpeg' | 'png'` in `0.5.0`), actual
+`width` and `height`, `quality` (100 for lossless), `lossless` to distinguish
+lossy quality 100, `sizeTargetMet`, `compressionRatio`, `inputFormat`,
+`durationMs`, and `evaluations`. `ssim` and
 `actualSsim` are the same score at `measurementWidth` × `measurementHeight`.
 `thresholdMet` means
 `actualSsim >= targetSsim`. `originalSize` and `optimizedSize` are bytes.
@@ -169,7 +186,7 @@ effects of resizing, conversion and metadata removal.
 ### Reference and limits of SSIM
 
 Sharp applies EXIF orientation, resizes, normalizes to 8-bit sRGB RGBA and
-strips metadata. For measurement, Sharp takes the reference and decoded WebP
+strips metadata. For measurement, Sharp takes the reference and decoded output
 in sRGB RGBA and fits both inside a square of `maxSsimDimension` pixels
 using Lanczos3, preserving aspect ratio without enlargement. Images already
 inside that square are measured at output size. SSIM.js uses its default
@@ -183,10 +200,14 @@ alpha even in lossless mode. Scores and threshold decisions can differ across
 measurement sizes and from older versions.
 
 Use static JPEG, PNG, WebP, GIF, TIFF or HEIF inputs supported by your Sharp
-build. AVIF was tested as a static input. Output is WebP only. The library
+build. AVIF was tested as a static input. Default output is WebP (prior release
+`0.4.0` is WebP-only; `0.5.0` adds opt-in `avif`, `jpeg`, and `png`). The library
 rejects detected animation, multiple pages and vector formats. It checks Sharp
 page metadata, PNG animation control chunks and HEIF sequence brands. Output
-dimensions must each fit WebP's 16383-pixel limit.
+dimensions must fit the selected codec's limit (`16383` for WebP, `65535` for
+AVIF and JPEG, `MAX_SAFE_INTEGER` for PNG). The published npm package ships `dist/` only; the local HTTP
+service (`service/`), Docker setup, CLI wrappers (`examples/`), and experimental
+browser PoC (baseline JPEG only) are source-only in the repository.
 
 ### Errors and upgrade considerations
 
@@ -200,7 +221,7 @@ Catch `OptimizerError` and branch on `error.code`. The exported union is
 | `UNSUPPORTED_FORMAT` | Recognized but unsupported image type or sequence. |
 | `LIMIT_EXCEEDED` | Resource budget or output dimension exceeded. |
 | `THRESHOLD_NOT_MET` | Strict policy and measured miss. |
-| `PROCESSING_FAILED` | WebP encoding or measurement failed. |
+| `PROCESSING_FAILED` | Image encoding or measurement failed. |
 
 Existing `const { buffer } = await optimize(input, { width })` callers still get a
 Buffer on a default miss. Selected qualities and bytes can change. Lossless scores
@@ -211,7 +232,7 @@ in the application. Never take resource overrides directly from uploads.
 Run in a background worker with bounded concurrency. SSIM still runs
 synchronously. With defaults, fresh processes peaked at 349–370 MiB RSS
 on two synthetic 2048×2048 PNGs in local testing. A larger measurement cap
-can increase memory and CPU use. Full-size decode and WebP encoding still
+can increase memory and CPU use. Full-size decode and output encoding still
 consume memory. Benchmark your workload before raising limits or adding
 concurrency. Choose direct Sharp for fixed quality, lower CPU cost or other
 outputs.

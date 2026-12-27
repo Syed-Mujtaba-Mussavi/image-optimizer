@@ -20,7 +20,7 @@ grep -Eq '^webp 800 400 [1-9][0-9]*$' output
 node <<'JS'
 const assert = require('node:assert/strict');
 const sharp = require('sharp');
-const { optimize, OptimizerError } = require('image-optimizer-ssim');
+const { optimize, variants, OptimizerError } = require('image-optimizer-ssim');
 const { makeSizes } = require('./sizes');
 
 (async () => {
@@ -36,7 +36,43 @@ const { makeSizes } = require('./sizes');
     assert.ok(r.thresholdMet && r.actualSsim >= r.targetSsim);
   }
   await assert.rejects(optimize(Buffer.alloc(0)), OptimizerError);
-  console.log('Packed API passed: optimize 800, variants 200/800, typed error');
+
+  for (const format of ['webp', 'avif', 'jpeg', 'png']) {
+    const r = await optimize(input, { format, width: 120 });
+    assert.equal(r.format, format);
+    assert.ok(Buffer.isBuffer(r.buffer) && r.buffer.length > 0);
+    assert.equal(r.lossless, format === 'png');
+    assert.equal(r.sizeTargetMet, true);
+    assert.equal(typeof r.compressionRatio, 'number');
+    assert.equal(typeof r.inputFormat, 'string');
+    assert.equal(Number.isFinite(r.durationMs), true);
+    assert.equal(Number.isSafeInteger(r.evaluations) && r.evaluations >= 1, true);
+    const meta = await sharp(r.buffer).metadata();
+    assert.equal(
+      format === 'avif' ? meta.format === 'heif' || meta.format === 'avif' : meta.format === format,
+      true,
+    );
+    assert.deepEqual([meta.width, meta.height], [120, 60]);
+    const decoded = await sharp(r.buffer).raw().toBuffer({ resolveWithObject: true });
+    assert.equal(decoded.info.width, r.width);
+    assert.equal(decoded.info.height, r.height);
+  }
+
+  const budgetMiss = await optimize(input, { width: 120, maxOutputBytes: 1 });
+  assert.equal(budgetMiss.sizeTargetMet, false);
+  await assert.rejects(
+    optimize(input, { width: 120, maxOutputBytes: 1, onThresholdFailure: 'throw' }),
+    (e) => e instanceof OptimizerError && e.code === 'THRESHOLD_NOT_MET',
+  );
+
+  const vOmitted = await variants(input, [200, 400]);
+  const vFalse = await variants(input, [200, 400], { reuseDecoded: false });
+  assert.equal(vOmitted.length, vFalse.length);
+  for (let i = 0; i < vOmitted.length; i++) {
+    assert.deepEqual(vOmitted[i].buffer, vFalse[i].buffer);
+  }
+
+  console.log('Packed API passed: optimize 800, variants 200/800, 4 formats, strict budget, reuseDecoded parity, typed error');
 })();
 
 (async () => {
@@ -140,6 +176,37 @@ const { makeSizes } = require('./sizes');
   for (const [k, v] of Object.entries(expectedMeta)) assert.equal(okJson[k], v);
   assert.equal(fs.readdirSync(work).some(n => n.startsWith('.image-optimizer-')), false);
 
+  // Four-format CLI+API decode and parity
+  for (const [format, ext] of [['webp', 'webp'], ['avif', 'avif'], ['jpeg', 'jpg'], ['png', 'png']]) {
+    const outName = `fmt-${format}.${ext}`;
+    const fmtRes = runCli(['in.png', '--output', outName, '--format', format, '--width', '120', '--json']);
+    assert.equal(fmtRes.status, 0);
+    assert.equal(fmtRes.stderr, '');
+    const fmtJson = JSON.parse(fmtRes.stdout.trim());
+    assert.equal(fmtJson.schemaVersion, 1);
+    assert.equal(fmtJson.ok, true);
+    assert.equal(fmtJson.output, outName);
+    assert.equal('buffer' in fmtJson, false);
+    assert.equal(fmtJson.format, format);
+    assert.equal(fmtJson.lossless, format === 'png');
+    assert.equal(Number.isFinite(fmtJson.durationMs) && fmtJson.durationMs >= 0, true);
+    const written = fs.readFileSync(path.join(work, outName));
+    const expectedFmt = await optimize(inputBuf, { format, width: 120 });
+    assert.deepEqual(written, expectedFmt.buffer);
+    const { buffer: _fb, durationMs: _fd, ...expectedFmtMeta } = expectedFmt;
+    for (const [k, v] of Object.entries(expectedFmtMeta)) assert.equal(fmtJson[k], v);
+    const fmtMeta = await sharp(written).metadata();
+    assert.equal(
+      format === 'avif' ? fmtMeta.format === 'heif' || fmtMeta.format === 'avif' : fmtMeta.format === format,
+      true,
+    );
+    assert.deepEqual([fmtMeta.width, fmtMeta.height], [120, 60]);
+    const fmtDecoded = await sharp(written).raw().toBuffer({ resolveWithObject: true });
+    assert.equal(fmtDecoded.info.width, fmtJson.width);
+    assert.equal(fmtDecoded.info.height, fmtJson.height);
+    assert.equal(fs.readdirSync(work).some(n => n.startsWith('.image-optimizer-')), false);
+  }
+
   // Existing output preserved & identical source/dest rejected
   const existingPath = path.join(work, 'existing.webp');
   fs.writeFileSync(existingPath, 'keep-me');
@@ -182,6 +249,12 @@ const { makeSizes } = require('./sizes');
   assert.equal(missRes.stdout, '');
   assert.equal(JSON.parse(missRes.stderr).error.code, 'THRESHOLD_NOT_MET');
   assert.equal(fs.existsSync(path.join(work, 'miss.webp')), false);
+
+  const budgetRes = runCli(['in.png', '--output', 'budget-miss.webp', '--max-output-bytes', '1', '--on-threshold-failure', 'throw']);
+  assert.equal(budgetRes.status, 1);
+  assert.equal(budgetRes.stdout, '');
+  assert.equal(JSON.parse(budgetRes.stderr).error.code, 'THRESHOLD_NOT_MET');
+  assert.equal(fs.existsSync(path.join(work, 'budget-miss.webp')), false);
 
   // Best-effort threshold miss (default & explicit) -> exit 0, WebP written, metadata parity
   const expectedBest = await optimize(noisyBuf, { minSsim: 1, onThresholdFailure: 'best-effort' });

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "image-optimizer-ssim Local HTTP Service",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "description": "Local-only HTTP API wrapping the image-optimizer-ssim engine in isolated worker child processes."
   },
   "servers": [

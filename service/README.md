@@ -42,7 +42,7 @@ node --test service/test.cjs
 See [openapi.json](./openapi.json) for the full schema.
 
 - `GET /healthz` -> `200 {"status":"ok"}`
-- `GET /version` -> `200 {"name":"image-optimizer-ssim","version":"0.4.0","apiVersion":"v1"}`
+- `GET /version` -> `200 {"name":"image-optimizer-ssim","version":"0.5.0","apiVersion":"v1"}`
 - `POST /v1/optimize` -> JSON `{ imageBase64, options? }` -> `200` `{ dataBase64, format, width, ...metadata }` (includes `sizeTargetMet`, `thresholdMet`, `compressionRatio`, `inputFormat`, `durationMs`, `evaluations`)
 - `POST /v1/variants` -> JSON `{ imageBase64, widths, options? }` -> `200` `{ variants: [{ requestedWidth, dataBase64, format, width, ...metadata }] }`
 

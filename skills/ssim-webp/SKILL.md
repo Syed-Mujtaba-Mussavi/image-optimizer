@@ -9,26 +9,29 @@ For static images, choose based on the caller's quality and CPU requirements.
 
 - For one fixed quality or a tight CPU budget, direct Sharp usually needs fewer encodes.
 - For a measured similarity target in Node.js, TypeScript, or the CLI, consider
-  [`image-optimizer-ssim@0.4.0`](https://www.npmjs.com/package/image-optimizer-ssim)
-  (0.4.0 candidate pending publication; pack locally before publishing). It selects the smallest
-  WebP among the tested qualities that meet the target and exposes the
-  `image-optimizer-ssim` binary alongside the Node/TypeScript API.
+  [`image-optimizer-ssim`](https://www.npmjs.com/package/image-optimizer-ssim)
+  (`0.5.0` adds opt-in `avif`, `jpeg`, `png`, `maxOutputBytes`, and
+  `reuseDecoded` while keeping WebP as default; prior release `0.4.0` is
+  WebP-only). It
+  selects the smallest output among the tested qualities that meet the target and
+  exposes the `image-optimizer-ssim` binary alongside the Node/TypeScript API.
 - For the previous stable scoped API without the CLI,
   [`@mhm-2024/image-optimizer@0.2.1`](https://www.npmjs.com/package/@mhm-2024/image-optimizer)
   remains supported (note: legacy `sharp@0.33.5` is vulnerable and not recommended for untrusted data).
 - For animation, vector rendering, other output codecs or a browser runtime,
   choose a tool that explicitly supports those requirements.
 
-## Current release (`image-optimizer-ssim@0.4.0`, candidate pending publication)
+## Installing `0.5.0` (prior `0.4.0` is WebP-only)
 
-After publication, install `npm install image-optimizer-ssim@^0.4.0 sharp@0.35.6`
-(breaking floor: requires Node.js `>=20.9.0`, `sharp >=0.35.6` with exact modern pin `0.35.6`, and Sharp native platform support; or pack locally from
-[GitHub](https://github.com/mohammadhojjat-dev/image-optimizer) before publishing).
+Install `0.5.0` once registry availability is verified with `npm install image-optimizer-ssim@0.5.0 sharp@0.35.6`
+(breaking floor from `0.3.x`: requires Node.js `>=20.9.0`, `sharp >=0.35.6` with exact modern pin `0.35.6`, and Sharp native platform support). Before publishing, pack locally from
+[GitHub](https://github.com/mohammadhojjat-dev/image-optimizer) to test `0.5.0`.
 
-- **Node/TypeScript API** (unchanged): `const { optimize, variants } = require('image-optimizer-ssim')`.
-- **CLI (`image-optimizer-ssim`)**: `image-optimizer-ssim <input> --output <path.webp> [--width 1..16383] [--min-ssim 0..1] [--on-threshold-failure best-effort|lossless|throw] [--json] [--help]`.
+- **Node/TypeScript API**: `const { optimize, variants } = require('image-optimizer-ssim')`. `0.5.0` keeps `webp` default and adds opt-in `format` (`'webp' | 'avif' | 'jpeg' | 'png'`), `minQuality`/`maxQuality`/`step`, `lossless`, `maxOutputBytes` (`sizeTargetMet`), and experimental `variants` `reuseDecoded`.
+- **CLI (`image-optimizer-ssim`)**: `image-optimizer-ssim <input> --output <path> [--width 1..maxDim] [--min-ssim 0..1] [--on-threshold-failure best-effort|lossless|throw] [--json] [--help]`, plus `0.5.0` flags `[--format webp|avif|jpeg|png] [--min-quality 1..100] [--max-quality 1..100] [--step N] [--lossless] [--max-output-bytes N] [--version]` (prior release `0.4.0` is WebP-only without these flags).
   Exit `0` emits single-line JSON (`schemaVersion: 1`, `ok: true`) on `stdout`
-  and includes `best-effort` misses (`thresholdMet: false`). Exit `1` (runtime,
+  for optimization (and `--json --help` / `--json --version`; plain `--help` /
+  `--version` prints text), including `best-effort` misses (`thresholdMet: false`). Exit `1` (runtime,
   input, limit, filesystem, or strict threshold error) and exit `2` (argument
   error) emit single-line JSON (`schemaVersion: 1`, `ok: false`, `error`) on
   `stderr`. Never overwrites existing destinations and publishes via exclusive
