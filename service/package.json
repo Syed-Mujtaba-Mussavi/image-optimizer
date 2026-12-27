@@ -1,0 +1,12 @@
+{
+  "name": "image-optimizer-local-service",
+  "version": "0.4.0",
+  "private": true,
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "dependencies": {
+    "sharp": "0.35.6",
+    "ssim.js": "3.5.0"
+  }
+}
