@@ -1,0 +1,142 @@
+name: Runtime Matrix
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/runtime-matrix.yml'
+      - 'test/runtime-registry-smoke.cjs'
+  pull_request:
+    paths:
+      - '.github/workflows/runtime-matrix.yml'
+      - 'test/runtime-registry-smoke.cjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime-matrix:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-24.04 (native x64)
+            runner: ubuntu-24.04
+            platform: linux
+            arch: x64
+            mode: native
+          - name: ubuntu-24.04-arm (native arm64)
+            runner: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+            mode: native
+          - name: windows-11-arm (native arm64)
+            runner: windows-11-arm
+            platform: win32
+            arch: arm64
+            mode: native
+          - name: macos-15-intel (native x64)
+            runner: macos-15-intel
+            platform: darwin
+            arch: x64
+            mode: native
+          - name: ubuntu-24.04 (wasm32-emscripten)
+            runner: ubuntu-24.04
+            platform: linux
+            arch: x64
+            mode: wasm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install published packages and run smoke test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        timeout-minutes: 5
+        env:
+          EXPECT_MODE: ${{ matrix.mode }}
+          EXPECT_PLATFORM: ${{ matrix.platform }}
+          EXPECT_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/runtime-matrix-XXXXXX")"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          cd "$WORK_DIR"
+          printf '{"name":"runtime-matrix-smoke","private":true}\n' > package.json
+          cp "$GITHUB_WORKSPACE/test/runtime-registry-smoke.cjs" "$WORK_DIR/runtime-registry-smoke.cjs"
+
+          NPM_ARGS=(
+            install
+            --no-save
+            --no-audit
+            --no-fund
+            --fetch-timeout=60000
+            --fetch-retries=2
+            --fetch-retry-mintimeout=2000
+            --fetch-retry-maxtimeout=10000
+            --registry=https://registry.npmjs.org
+          )
+          if [ "$EXPECT_MODE" = "wasm" ]; then
+            NPM_ARGS+=(--cpu=wasm32 image-optimizer-ssim@0.4.0 sharp@0.35.6 @img/sharp-wasm32@0.35.6)
+          else
+            NPM_ARGS+=(image-optimizer-ssim@0.4.0 sharp@0.35.6)
+          fi
+
+          npm "${NPM_ARGS[@]}"
+          node "$WORK_DIR/runtime-registry-smoke.cjs"
+
+      - name: Install published packages and run smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          EXPECT_MODE: ${{ matrix.mode }}
+          EXPECT_PLATFORM: ${{ matrix.platform }}
+          EXPECT_ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $WorkDir = Join-Path $env:RUNNER_TEMP ('runtime-matrix-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
+          try {
+            Push-Location $WorkDir
+            '{"name":"runtime-matrix-smoke","private":true}' | Set-Content -Path package.json -Encoding utf8
+            Copy-Item -Path (Join-Path $env:GITHUB_WORKSPACE 'test/runtime-registry-smoke.cjs') -Destination (Join-Path $WorkDir 'runtime-registry-smoke.cjs')
+
+            $npmArgs = @(
+              'install',
+              '--no-save',
+              '--no-audit',
+              '--no-fund',
+              '--fetch-timeout=60000',
+              '--fetch-retries=2',
+              '--fetch-retry-mintimeout=2000',
+              '--fetch-retry-maxtimeout=10000',
+              '--registry=https://registry.npmjs.org'
+            )
+            if ($env:EXPECT_MODE -eq 'wasm') {
+              $npmArgs += @('--cpu=wasm32', 'image-optimizer-ssim@0.4.0', 'sharp@0.35.6', '@img/sharp-wasm32@0.35.6')
+            } else {
+              $npmArgs += @('image-optimizer-ssim@0.4.0', 'sharp@0.35.6')
+            }
+
+            & npm.cmd @npmArgs
+            if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE" }
+
+            & node (Join-Path $WorkDir 'runtime-registry-smoke.cjs')
+            if ($LASTEXITCODE -ne 0) { throw "Smoke test failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location -ErrorAction SilentlyContinue
+            Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
+          }
