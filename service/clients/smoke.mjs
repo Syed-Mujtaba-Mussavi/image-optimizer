@@ -62,7 +62,7 @@ async function runSyntheticChecks(png) {
         res.end(JSON.stringify({}));
         return;
       }
-      if (req.url !== '/v1/optimize') {
+      if (req.url !== '/v1/optimize' && req.url !== '/v1/variants') {
         res.writeHead(404);
         res.end();
         return;
@@ -106,8 +106,7 @@ async function runSyntheticChecks(png) {
         }));
         return;
       }
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({
+      const item = {
         dataBase64: pngB64,
         width: 64,
         height: 64,
@@ -116,7 +115,9 @@ async function runSyntheticChecks(png) {
         targetSsim: 0.95,
         thresholdMet: false,
         sizeTargetMet: false,
-      }));
+      };
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(req.url === '/v1/variants' ? { variants: [{ requestedWidth: 32, ...item }] } : item));
     });
   });
 
@@ -153,6 +154,32 @@ async function runSyntheticChecks(png) {
       () => optimize(png, { format: 'webp' }, { origin: synthOrigin }),
       /does not match requested format/i,
     );
+
+    mode = 'best_effort_honest';
+    for (const [label, callFn] of [
+      ['optimize', (opts) => optimize(png, opts, { origin: synthOrigin })],
+      ['variants', (opts) => variants(png, [32], opts, { origin: synthOrigin })],
+    ]) {
+      const strictOpts = { format: 'webp', minSsim: 0.95, strict: true };
+      const strictPending = callFn(strictOpts);
+      strictOpts.strict = false;
+      strictOpts.minSsim = 0.5;
+      strictOpts.format = 'png';
+      await assert.rejects(strictPending, /Strict SSIM target missed/i, `${label} should retain strict=true snapshot`);
+      assert.equal(Object.hasOwn(lastRequestOptions, 'strict'), false);
+      assert.equal(lastRequestOptions.format, 'webp');
+      assert.equal(lastRequestOptions.minSsim, 0.95);
+
+      const looseOpts = { format: 'webp', minSsim: 0.8, strict: false };
+      const loosePending = callFn(looseOpts);
+      looseOpts.strict = true;
+      looseOpts.minSsim = 0.99;
+      looseOpts.format = 'png';
+      const looseRes = await loosePending;
+      const item = Array.isArray(looseRes) ? looseRes[0] : looseRes;
+      assert.equal(item.actualSsim, 0.85, `${label} should retain strict=false snapshot`);
+      assert.equal(item.thresholdMet, false);
+    }
 
     mode = 'redirect';
     await assert.rejects(() => optimize(png, { format: 'webp' }, { origin: synthOrigin }));

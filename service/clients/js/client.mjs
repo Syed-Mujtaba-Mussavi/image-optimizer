@@ -261,6 +261,14 @@ export async function readLocalImageBytes(filePath) {
   }
 }
 
+function snapshotOptions(options) {
+  const opts = options ?? {};
+  if (typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new Error('options must be an object');
+  }
+  return { ...opts };
+}
+
 function wireOptions(opts) {
   if (!Object.hasOwn(opts, 'strict')) return opts;
   const { strict: _strict, ...rest } = opts;
@@ -268,10 +276,7 @@ function wireOptions(opts) {
 }
 
 export async function optimize(inputBytes, options = {}, { origin = DEFAULT_ORIGIN, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
-  const opts = options ?? {};
-  if (typeof opts !== 'object' || Array.isArray(opts)) {
-    throw new Error('options must be an object');
-  }
+  const opts = snapshotOptions(options);
   const buf = Buffer.isBuffer(inputBytes) ? inputBytes : Buffer.from(inputBytes);
   if (buf.length === 0 || buf.length > MAX_INPUT_BYTES) {
     throw new Error(`Input size ${buf.length} out of bounds (1..${MAX_INPUT_BYTES})`);
@@ -281,10 +286,7 @@ export async function optimize(inputBytes, options = {}, { origin = DEFAULT_ORIG
 }
 
 export async function variants(inputBytes, widths, options = {}, { origin = DEFAULT_ORIGIN, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
-  const opts = options ?? {};
-  if (typeof opts !== 'object' || Array.isArray(opts)) {
-    throw new Error('options must be an object');
-  }
+  const opts = snapshotOptions(options);
   const buf = Buffer.isBuffer(inputBytes) ? inputBytes : Buffer.from(inputBytes);
   if (buf.length === 0 || buf.length > MAX_INPUT_BYTES) {
     throw new Error(`Input size ${buf.length} out of bounds (1..${MAX_INPUT_BYTES})`);
