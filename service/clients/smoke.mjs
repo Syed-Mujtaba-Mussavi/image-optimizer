@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -39,71 +42,82 @@ async function waitForHealth(origin) {
 async function runSyntheticChecks(png) {
   let mode = 'best_effort_honest';
   let redirectedHits = 0;
+  let lastRequestOptions = null;
   const pngB64 = png.toString('base64');
 
   const synth = http.createServer((req, res) => {
-    req.resume();
-    if (req.url === '/redirected') {
-      redirectedHits += 1;
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({}));
-      return;
-    }
-    if (req.url !== '/v1/optimize') {
-      res.writeHead(404);
-      res.end();
-      return;
-    }
-    if (mode === 'redirect') {
-      const addr = synth.address();
-      res.writeHead(302, { Location: `http://127.0.0.1:${addr.port}/redirected` });
-      res.end();
-      return;
-    }
-    if (mode === 'strict_422') {
-      res.writeHead(422, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: { code: 'STRICT_TARGET_MISSED', message: 'Strict SSIM target missed' } }));
-      return;
-    }
-    if (mode === 'strict_200_size_miss') {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      if (chunks.length > 0) {
+        try {
+          lastRequestOptions = JSON.parse(Buffer.concat(chunks).toString('utf8')).options ?? null;
+        } catch {
+          lastRequestOptions = null;
+        }
+      }
+      if (req.url === '/redirected') {
+        redirectedHits += 1;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({}));
+        return;
+      }
+      if (req.url !== '/v1/optimize') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (mode === 'redirect') {
+        const addr = synth.address();
+        res.writeHead(302, { Location: `http://127.0.0.1:${addr.port}/redirected` });
+        res.end();
+        return;
+      }
+      if (mode === 'strict_422') {
+        res.writeHead(422, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'STRICT_TARGET_MISSED', message: 'Strict SSIM target missed' } }));
+        return;
+      }
+      if (mode === 'strict_200_size_miss') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          dataBase64: pngB64,
+          width: 64,
+          height: 64,
+          format: 'webp',
+          actualSsim: 0.99,
+          targetSsim: 0.95,
+          thresholdMet: true,
+          sizeTargetMet: false,
+        }));
+        return;
+      }
+      if (mode === 'format_mismatch') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          dataBase64: pngB64,
+          width: 64,
+          height: 64,
+          format: 'png',
+          actualSsim: 0.99,
+          targetSsim: 0.9,
+          thresholdMet: true,
+          sizeTargetMet: true,
+        }));
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
         dataBase64: pngB64,
         width: 64,
         height: 64,
         format: 'webp',
-        actualSsim: 0.99,
+        actualSsim: 0.85,
         targetSsim: 0.95,
-        thresholdMet: true,
+        thresholdMet: false,
         sizeTargetMet: false,
       }));
-      return;
-    }
-    if (mode === 'format_mismatch') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({
-        dataBase64: pngB64,
-        width: 64,
-        height: 64,
-        format: 'png',
-        actualSsim: 0.99,
-        targetSsim: 0.9,
-        thresholdMet: true,
-        sizeTargetMet: true,
-      }));
-      return;
-    }
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({
-      dataBase64: pngB64,
-      width: 64,
-      height: 64,
-      format: 'webp',
-      actualSsim: 0.85,
-      targetSsim: 0.95,
-      thresholdMet: false,
-      sizeTargetMet: false,
-    }));
+    });
   });
 
   await new Promise((resolve) => synth.listen(0, '127.0.0.1', resolve));
@@ -116,17 +130,23 @@ async function runSyntheticChecks(png) {
     assert.equal(honest.thresholdMet, false);
     assert.equal(honest.sizeTargetMet, false);
 
+    const honestFalse = await optimize(png, { format: 'webp', minSsim: 0.95, strict: false }, { origin: synthOrigin });
+    assert.equal(honestFalse.thresholdMet, false);
+    assert.equal(Object.hasOwn(lastRequestOptions, 'strict'), false);
+
     mode = 'strict_422';
     await assert.rejects(
       () => optimize(png, { format: 'webp', minSsim: 0.99, strict: true }, { origin: synthOrigin }),
       /STRICT_TARGET_MISSED/,
     );
+    assert.equal(Object.hasOwn(lastRequestOptions, 'strict'), false);
 
     mode = 'strict_200_size_miss';
     await assert.rejects(
       () => optimize(png, { format: 'webp', minSsim: 0.95, strict: true }, { origin: synthOrigin }),
       /size target missed/i,
     );
+    assert.equal(Object.hasOwn(lastRequestOptions, 'strict'), false);
 
     mode = 'format_mismatch';
     await assert.rejects(
@@ -197,12 +217,82 @@ async function runProxyBypassCheck(origin, png) {
   }
 }
 
+function runSubprocessBounded(cmd, args, { env = process.env, timeoutMs = 5000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const sub = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      sub.kill('SIGKILL');
+    }, timeoutMs);
+    sub.stdout.on('data', (chunk) => { stdout += chunk; });
+    sub.stderr.on('data', (chunk) => { stderr += chunk; });
+    sub.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    sub.once('close', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, stdout, stderr, timedOut });
+    });
+  });
+}
+
+async function runFifoReadCheck() {
+  if (process.platform === 'win32') return;
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'imgopt-js-fifo-'));
+  const fifoPath = path.join(tmpDir, 'input.fifo');
+  try {
+    const mk = await runSubprocessBounded('mkfifo', [fifoPath]);
+    assert.equal(mk.timedOut, false);
+    assert.equal(mk.code, 0, `mkfifo failed: ${mk.stderr}`);
+    const clientUrl = pathToFileURL(path.resolve(__dirname, 'js', 'client.mjs')).href;
+    const script = [
+      `import { readLocalImageBytes } from ${JSON.stringify(clientUrl)};`,
+      `await readLocalImageBytes(process.env.TEST_FIFO_PATH);`,
+    ].join('\n');
+    const res = await runSubprocessBounded(
+      process.execPath,
+      ['--input-type=module', '-e', script],
+      { env: { ...process.env, TEST_FIFO_PATH: fifoPath }, timeoutMs: 5000 },
+    );
+    assert.equal(res.timedOut, false, 'FIFO read hung instead of rejecting');
+    assert.notEqual(res.code, 0);
+    assert.match(res.stderr, /not a regular file/i);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function runCliDuplicateWidthCheck(origin, png) {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'imgopt-js-cli-'));
+  const inputPath = path.join(tmpDir, 'input.png');
+  const outDir = path.join(tmpDir, 'dup-out');
+  try {
+    await writeFile(inputPath, png);
+    const clientPath = path.resolve(__dirname, 'js', 'client.mjs');
+    const res = await runSubprocessBounded(
+      process.execPath,
+      [clientPath, 'variants', inputPath, '[32,32]', outDir, '{"format":"webp"}'],
+      { env: { ...process.env, SERVICE_ORIGIN: origin }, timeoutMs: 5000 },
+    );
+    assert.equal(res.timedOut, false);
+    assert.notEqual(res.code, 0);
+    assert.equal(existsSync(outDir), false, 'Output directory must not be created on duplicate CLI widths');
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   assert.throws(() => parseLocalOrigin('http://example.com:8080'));
   assert.throws(() => parseLocalOrigin('http://user:pass@127.0.0.1:8080'));
   assert.throws(() => parseLocalOrigin('http://127.0.0.1:8080/path'));
   await assert.rejects(() => readLocalImageBytes('https://example.com/test.png'));
   await assert.rejects(() => readLocalImageBytes(__dirname));
+  await runFifoReadCheck();
 
   const png = await sharp({
     create: { width: 64, height: 64, channels: 3, background: { r: 20, g: 120, b: 200 } },
@@ -219,21 +309,32 @@ async function main() {
   try {
     await waitForHealth(origin);
 
-    const opt = await optimize(png, { format: 'webp', minSsim: 0.9 }, { origin });
-    assert.equal(opt.width, 64);
-    assert.equal(opt.height, 64);
-    assert.equal(opt.format, 'webp');
-    assert.ok(opt.data.length > 0);
-    assert.ok(opt.actualSsim >= 0.9);
+    for (const strictOpt of [undefined, false, true]) {
+      const optOpts = strictOpt === undefined
+        ? { format: 'webp', minSsim: 0.9 }
+        : { format: 'webp', minSsim: 0.9, strict: strictOpt };
+      const opt = await optimize(png, optOpts, { origin });
+      assert.equal(opt.width, 64);
+      assert.equal(opt.height, 64);
+      assert.equal(opt.format, 'webp');
+      assert.ok(opt.data.length > 0);
+      assert.ok(opt.actualSsim >= 0.9);
 
-    const vars = await variants(png, [32, 48], { format: 'webp' }, { origin });
-    assert.equal(vars.length, 2);
-    assert.deepEqual(vars.map((v) => v.requestedWidth), [32, 48]);
-    for (const item of vars) {
-      assert.equal(item.format, 'webp');
-      assert.ok(item.data.length > 0);
+      const varOpts = strictOpt === undefined ? { format: 'webp' } : { format: 'webp', strict: strictOpt };
+      const vars = await variants(png, [32, 48], varOpts, { origin });
+      assert.equal(vars.length, 2);
+      assert.deepEqual(vars.map((v) => v.requestedWidth), [32, 48]);
+      for (const item of vars) {
+        assert.equal(item.format, 'webp');
+        assert.ok(item.data.length > 0);
+      }
     }
 
+    const dupVars = await variants(png, [32, 32], { format: 'webp' }, { origin });
+    assert.equal(dupVars.length, 2);
+    assert.deepEqual(dupVars.map((v) => v.requestedWidth), [32, 32]);
+
+    await runCliDuplicateWidthCheck(origin, png);
     await runProxyBypassCheck(origin, png);
     console.log('js-smoke: ok');
   } finally {

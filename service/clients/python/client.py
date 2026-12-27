@@ -180,16 +180,27 @@ def _post_json(origin: str, route: str, payload: dict, timeout_s: float = DEFAUL
 def read_local_image_bytes(file_path: str) -> bytes:
     if not isinstance(file_path, str) or not file_path or "\x00" in file_path or REMOTE_URI_RE.match(file_path):
         raise ValueError("Only local file paths are allowed")
-    with open(file_path, "rb") as f:
-        st = os.fstat(f.fileno())
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(file_path, flags)
+    try:
+        st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError("Input path is not a regular file")
         if st.st_size <= 0 or st.st_size > MAX_INPUT_BYTES:
             raise ValueError(f"Input file size {st.st_size} out of bounds (1..{MAX_INPUT_BYTES})")
-        data = f.read(MAX_INPUT_BYTES + 1)
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            data = f.read(MAX_INPUT_BYTES + 1)
+    finally:
+        os.close(fd)
     if not data or len(data) > MAX_INPUT_BYTES:
         raise ValueError(f"Input file size {len(data)} out of bounds (1..{MAX_INPUT_BYTES})")
     return data
+
+
+def _wire_options(opts: dict) -> dict:
+    if "strict" not in opts:
+        return opts
+    return {k: v for k, v in opts.items() if k != "strict"}
 
 
 def optimize(image_bytes: bytes, options: dict | None = None, origin: str = DEFAULT_ORIGIN, timeout_s: float = DEFAULT_TIMEOUT_S) -> dict:
@@ -198,7 +209,7 @@ def optimize(image_bytes: bytes, options: dict | None = None, origin: str = DEFA
     opts = options if options is not None else {}
     if not isinstance(opts, dict):
         raise ValueError("options must be a dict")
-    payload = {"imageBase64": base64.b64encode(image_bytes).decode("ascii"), "options": opts}
+    payload = {"imageBase64": base64.b64encode(image_bytes).decode("ascii"), "options": _wire_options(opts)}
     res = _post_json(origin, "/v1/optimize", payload, timeout_s)
     return _validate_item(res, opts)
 
@@ -211,7 +222,7 @@ def variants(image_bytes: bytes, widths: list[int], options: dict | None = None,
     opts = options if options is not None else {}
     if not isinstance(opts, dict):
         raise ValueError("options must be a dict")
-    payload = {"imageBase64": base64.b64encode(image_bytes).decode("ascii"), "widths": widths, "options": opts}
+    payload = {"imageBase64": base64.b64encode(image_bytes).decode("ascii"), "widths": widths, "options": _wire_options(opts)}
     res = _post_json(origin, "/v1/variants", payload, timeout_s)
     if not isinstance(res, dict):
         raise ValueError("Missing variants array in response")
@@ -243,14 +254,24 @@ def main() -> int:
         return 0
     if len(args) >= 4 and args[0] == "variants":
         widths = json.loads(args[2])
+        if not isinstance(widths, list) or not widths or not all(
+            isinstance(w, int) and not isinstance(w, bool) and w > 0 for w in widths
+        ):
+            raise ValueError("widths must be a non-empty list of positive integers")
+        if len(set(widths)) != len(widths):
+            raise ValueError("Duplicate widths are not allowed in CLI variants")
         opts = json.loads(args[4]) if len(args) > 4 else {}
         items = variants(read_local_image_bytes(args[1]), widths, opts, origin=origin)
         out_dir = Path(args[3])
-        out_dir.mkdir(parents=True, exist_ok=True)
+        out_files = []
         for item in items:
             rw = item.get("requestedWidth")
             width_label = item["width"] if rw is None else rw
-            out_file = out_dir / f"{width_label}.{item['format']}"
+            out_files.append(out_dir / f"{width_label}.{item['format']}")
+        if len(set(out_files)) != len(out_files):
+            raise ValueError("Duplicate output filenames in CLI variants")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for out_file, item in zip(out_files, items):
             with open(out_file, "xb") as f:
                 f.write(item["data"])
         print(json.dumps([_summarize_item(i) for i in items]))

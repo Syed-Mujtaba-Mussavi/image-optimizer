@@ -32,9 +32,10 @@ node --test service/test.cjs
 | `BEARER_TOKEN` | _(unset)_ | Optional on loopback; required (non-empty, no whitespace) for non-loopback binds. Enforced on `/v1/*`. |
 | `JOB_TIMEOUT_MS` | `30000` | Real child-process deadline in milliseconds (`SIGTERM` followed by `SIGKILL` escalation). |
 | `BODY_TIMEOUT_MS` | `30000` | Request body read deadline in milliseconds before returning `408`. |
-| `MAX_CONCURRENT_JOBS` | `2` | Maximum concurrent in-flight `/v1/*` requests (enforced before body buffering) and forked worker processes before returning `503`. |
-| `MAX_BODY_BYTES` | `25165824` | Maximum encoded HTTP request body size (24 MiB), enforced before buffering. |
-| `MAX_RESPONSE_BYTES` | `33554432` | Maximum serialized HTTP response size (32 MiB) before returning `413`. |
+| `RESPONSE_TIMEOUT_MS` | `30000` | Response write/drain deadline in milliseconds after request processing completes; destroys stalled sockets so the concurrency slot is released. |
+| `MAX_CONCURRENT_JOBS` | `2` | Maximum concurrent in-flight `/v1/*` requests (held from pre-body admission until response completion/close/`RESPONSE_TIMEOUT_MS`) and forked worker processes before returning `503`. |
+| `MAX_BODY_BYTES` | `25165824` | Maximum encoded HTTP request body size (24 MiB), enforced via `Content-Length` before buffering and during streaming reads (`413`). |
+| `MAX_RESPONSE_BYTES` | `33554432` | Maximum serialized HTTP response size in UTF-8 bytes (32 MiB); oversized normal responses return `413`, and error payloads are bounded to fit. |
 
 ## Endpoints
 
@@ -61,8 +62,9 @@ See [openapi.json](./openapi.json) for the full schema.
 - Strict RFC 8259 JSON parsing rejects duplicate keys at any depth and unknown fields.
 - Strict padded Base64 validation rejects URLs, `data:` URIs, whitespace, and non-canonical padding.
 - Caller limit overrides (`maxInputBytes`, `maxInputPixels`, `maxVariants`, `maxEvaluations`) are rejected with `400`; the underlying library enforces its defaults (`16 MiB`, `4,194,304 px`, `8` variants, `50` evaluations).
-- Request body reads are bounded by `MAX_BODY_BYTES` (`413`) and `BODY_TIMEOUT_MS` (`408`), and serialized responses are capped by `MAX_RESPONSE_BYTES` (`413`).
-- `MAX_CONCURRENT_JOBS` caps both pre-body in-flight `/v1/*` requests and active forked worker processes, returning `503` when saturated.
+- Request body reads are bounded by `MAX_BODY_BYTES` (`413`, checked on declared `Content-Length` and streamed bytes) and `BODY_TIMEOUT_MS` (`408`).
+- Serialized normal responses exceeding `MAX_RESPONSE_BYTES` return `413` (`LIMIT_EXCEEDED`). Error payloads are bounded to `<= MAX_RESPONSE_BYTES`: if the full `{"error":{"code","message"}}` JSON exceeds the cap, the server truncates `message` with `...` on UTF-16 surrogate boundaries; if `message: ""` still does not fit, it drops `message` (`{"error":{"code"}}`); for extremely tiny caps that cannot fit the error code, it falls back to `{"error":{}}` (`>= 12` bytes), `{}` (`>= 2` bytes), or an empty body (`1` byte).
+- `MAX_CONCURRENT_JOBS` caps both in-flight `/v1/*` requests and active forked worker processes, returning `503` (`Retry-After: 1`) when saturated. An in-flight request slot is held from pre-body admission through response `finish`/`close` (even after the worker process exits), with `RESPONSE_TIMEOUT_MS` destroying stalled slow-reader sockets so slots recover deterministically.
 - No filesystem image reads, remote URL fetches, or secret logging.
 - Each job runs in a forked worker with scrubbed environment (`BEARER_TOKEN` is never passed to workers) and is killed on deadline, client disconnect, or server shutdown.
 

@@ -67,7 +67,7 @@
           },
           "lossless": {
             "type": "boolean",
-            "default": false
+            "description": "Whether to use lossless encoding. Defaults to true when format is png and false otherwise."
           },
           "onThresholdFailure": {
             "type": "string",
@@ -122,7 +122,7 @@
           },
           "lossless": {
             "type": "boolean",
-            "default": false
+            "description": "Whether to use lossless encoding. Defaults to true when format is png and false otherwise."
           },
           "onThresholdFailure": {
             "type": "string",
