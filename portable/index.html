@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Portable WASM Image Engine PoC Smoketest</title>
+    <style>
+      body {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        margin: 24px;
+        line-height: 1.5;
+        background: #fafafa;
+        color: #111;
+      }
+      #smoke-status {
+        display: inline-block;
+        padding: 4px 10px;
+        border-radius: 4px;
+        font-weight: 700;
+        background: #e5e7eb;
+      }
+      #smoke-status[data-smoke-status="passed"] {
+        background: #d1fae5;
+        color: #065f46;
+      }
+      #smoke-status[data-smoke-status="failed"] {
+        background: #fee2e2;
+        color: #991b1b;
+      }
+      pre {
+        background: #fff;
+        border: 1px solid #d1d5db;
+        padding: 12px;
+        overflow-x: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Portable WASM Image Engine PoC Smoketest</h1>
+    <p>
+      Status:
+      <span id="smoke-status" data-smoke-status="running" data-smoke-passed="false">running</span>
+    </p>
+    <p>Synthetic-only local harness (no uploads, no remote fetches, no production deployment).</p>
+    <pre id="smoke-output" data-smoke-ready="false">Running synthetic checks...</pre>
+    <script type="module" src="./src/smoke.js"></script>
+  </body>
+</html>
