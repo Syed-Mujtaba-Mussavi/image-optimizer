@@ -1,0 +1,52 @@
+name: Dart Client Smoke
+
+on:
+  push:
+    paths:
+      - 'service/clients/dart/**'
+      - 'service/clients/smoke-dart.sh'
+      - '.github/workflows/dart-client.yml'
+  pull_request:
+    paths:
+      - 'service/clients/dart/**'
+      - 'service/clients/smoke-dart.sh'
+      - '.github/workflows/dart-client.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  dart-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Dart 3.11.4
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.11.4'
+
+      - name: Install and build service
+        run: |
+          npm ci
+          npm run build
+          npm --prefix service ci
+
+      - name: Print Dart version
+        run: dart --version
+
+      - name: Analyze Dart client and smoke
+        working-directory: service/clients/dart
+        run: dart analyze client.dart smoke.dart
+
+      - name: Run Dart smoke test
+        run: bash service/clients/smoke-dart.sh
