@@ -1,0 +1,113 @@
+name: Local Service CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node-smoke:
+    name: Node ${{ matrix.node-version }} Build, Test & JS/Python Smoke
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version:
+          - '22'
+          - '24'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            service/package-lock.json
+
+      - name: Install root dependencies and build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install service dependencies
+        run: npm --prefix service ci
+
+      - name: Run service tests
+        run: node --test service/test.cjs
+
+      - name: Run JS client smoke
+        run: node service/clients/smoke.mjs
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run Python client smoke
+        run: PYTHONDONTWRITEBYTECODE=1 python3 service/clients/smoke.py
+
+  go-php-smoke:
+    name: Go & PHP Client Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            service/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Ensure PHP CLI and curl extension
+        run: |
+          if ! command -v php >/dev/null 2>&1 || ! php -r 'exit(extension_loaded("curl") ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends php-cli php-curl
+          fi
+
+      - name: Install dependencies and build
+        run: |
+          npm ci
+          npm run build
+          npm --prefix service ci
+
+      - name: Run Go & PHP client smoke
+        run: bash service/clients/smoke-go-php.sh
+
+  docker-smoke:
+    name: Docker --network none UID 1000 & 4-Format Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build and verify container
+        run: node service/test-container.cjs
