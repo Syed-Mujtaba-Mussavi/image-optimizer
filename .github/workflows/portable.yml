@@ -1,0 +1,36 @@
+name: Portable WASM PoC
+
+on:
+  push:
+    paths:
+      - 'portable/**'
+      - '.github/workflows/portable.yml'
+  pull_request:
+    paths:
+      - 'portable/**'
+      - '.github/workflows/portable.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: portable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: portable/package-lock.json
+      - name: Install dependencies from portable lockfile
+        run: npm ci
+      - name: Build portable PoC
+        run: npm run build
+      - name: Run headless Chrome smoke test
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+        run: npm test
