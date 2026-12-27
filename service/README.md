@@ -42,8 +42,19 @@ See [openapi.json](./openapi.json) for the full schema.
 
 - `GET /healthz` -> `200 {"status":"ok"}`
 - `GET /version` -> `200 {"name":"image-optimizer-ssim","version":"0.4.0","apiVersion":"v1"}`
-- `POST /v1/optimize` -> JSON `{ imageBase64, options? }` -> `200` `{ dataBase64, width, ...metadata }`
-- `POST /v1/variants` -> JSON `{ imageBase64, widths, options? }` -> `200` `{ variants: [{ requestedWidth, dataBase64, width, ...metadata }] }`
+- `POST /v1/optimize` -> JSON `{ imageBase64, options? }` -> `200` `{ dataBase64, format, width, ...metadata }` (includes `sizeTargetMet`, `thresholdMet`, `compressionRatio`, `inputFormat`, `durationMs`, `evaluations`)
+- `POST /v1/variants` -> JSON `{ imageBase64, widths, options? }` -> `200` `{ variants: [{ requestedWidth, dataBase64, format, width, ...metadata }] }`
+
+### Supported Codecs & Constraints
+
+- **Output formats (`options.format`)**: `webp` (default), `jpeg`, `png`, `avif` on both `/v1/optimize` and `/v1/variants`.
+- **Service width cap**: `options.width` and `widths[]` are capped at `1..16383` pixels across all output codecs (never enlarges).
+- **Codec constraints**:
+  - `webp`: lossy (`quality` `1..100`) and `lossless: true`.
+  - `jpeg`: lossy-only (`quality` `1..100`); does not preserve alpha transparency or support true lossless encoding.
+  - `png`: lossless codec; photographic images cannot lower lossy quality to meet tight `maxOutputBytes` budgets without resizing.
+  - `avif`: lossy and `lossless: true`; substantially higher CPU encode time, so large images or wide quality sweeps may hit `JOB_TIMEOUT_MS` (`504`) or `maxEvaluations` (`413`).
+- **Byte budget & strict failure**: optional `options.maxOutputBytes` (positive integer) is tracked via `sizeTargetMet` (`true` when unset or satisfied). With `onThresholdFailure: "throw"`, missing either `minSsim` or `maxOutputBytes` fails with `422` (`THRESHOLD_NOT_MET`) with no hidden codec or mode fallback.
 
 ### Security & Limits
 

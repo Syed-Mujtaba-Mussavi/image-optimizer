@@ -670,3 +670,200 @@ test('wrong HTTP methods return 405 with Allow header and non-JSON variants requ
   assert.equal(badCt.status, 415);
   assert.equal(badCt.json.error.code, 'UNSUPPORTED_MEDIA_TYPE');
 });
+
+async function assertEncodedFormat(buf, expectedFormat) {
+  if (expectedFormat === 'webp') {
+    assert.equal(isWebp(buf), true);
+  } else if (expectedFormat === 'jpeg') {
+    assert.equal(buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff, true);
+  } else if (expectedFormat === 'png') {
+    assert.equal(buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), true);
+  } else if (expectedFormat === 'avif') {
+    assert.equal(buf.length >= 12 && buf.subarray(4, 8).toString('latin1') === 'ftyp', true);
+  }
+  const meta = await sharp(buf).metadata();
+  if (expectedFormat === 'avif') {
+    assert.ok(meta.format === 'heif' || meta.format === 'avif');
+  } else {
+    assert.equal(meta.format, expectedFormat);
+  }
+}
+
+function assertOptimizeResultFields(item, expectedFormat) {
+  assert.equal(item.format, expectedFormat);
+  assert.equal(typeof item.dataBase64, 'string');
+  assert.ok(item.dataBase64.length > 0);
+  assert.equal(Number.isInteger(item.width) && item.width > 0, true);
+  assert.equal(Number.isInteger(item.height) && item.height > 0, true);
+  assert.equal(Number.isInteger(item.quality), true);
+  assert.equal(typeof item.lossless, 'boolean');
+  assert.equal(Number.isFinite(item.ssim), true);
+  assert.equal(Number.isFinite(item.actualSsim), true);
+  assert.equal(Number.isInteger(item.measurementWidth), true);
+  assert.equal(Number.isInteger(item.measurementHeight), true);
+  assert.equal(Number.isFinite(item.targetSsim), true);
+  assert.equal(typeof item.thresholdMet, 'boolean');
+  assert.equal(typeof item.sizeTargetMet, 'boolean');
+  assert.equal(Number.isInteger(item.originalSize) && item.originalSize > 0, true);
+  assert.equal(Number.isInteger(item.optimizedSize) && item.optimizedSize > 0, true);
+  assert.equal(Number.isInteger(item.bytesSaved), true);
+  assert.equal(Number.isFinite(item.compressionPercentage), true);
+  assert.equal(Number.isFinite(item.compressionRatio) && item.compressionRatio > 0, true);
+  assert.equal(item.inputFormat, 'png');
+  assert.equal(Number.isFinite(item.durationMs) && item.durationMs >= 0, true);
+  assert.equal(Number.isInteger(item.evaluations) && item.evaluations >= 1, true);
+}
+
+test('optimize and variants support webp, jpeg, png, and avif with full stats and non-enumerable fields serialized', async (t) => {
+  const srv = await startServer({ host: '127.0.0.1', port: 0 });
+  t.after(() => srv.close());
+
+  const png = await makeSyntheticPng(64, 48);
+  const imageBase64 = png.toString('base64');
+
+  for (const format of ['webp', 'jpeg', 'png', 'avif']) {
+    const opt = await postRaw(`${srv.url}/v1/optimize`, JSON.stringify({ imageBase64, options: { format, width: 48 } }));
+    assert.equal(opt.status, 200);
+    assertOptimizeResultFields(opt.json, format);
+    assert.equal(opt.json.width, 48);
+    assert.equal(opt.json.sizeTargetMet, true);
+    await assertEncodedFormat(Buffer.from(opt.json.dataBase64, 'base64'), format);
+  }
+
+  const vars = await postRaw(
+    `${srv.url}/v1/variants`,
+    JSON.stringify({ imageBase64, widths: [32, 16], options: { format: 'jpeg', maxOutputBytes: 512 * 1024 } })
+  );
+  assert.equal(vars.status, 200);
+  assert.equal(vars.json.variants.length, 2);
+  for (const [idx, expectedWidth] of [32, 16].entries()) {
+    const item = vars.json.variants[idx];
+    assert.equal(item.requestedWidth, expectedWidth);
+    assert.equal(item.width, expectedWidth);
+    assert.equal(item.sizeTargetMet, true);
+    assertOptimizeResultFields(item, 'jpeg');
+    await assertEncodedFormat(Buffer.from(item.dataBase64, 'base64'), 'jpeg');
+  }
+});
+
+test('maxOutputBytes tracks misses, enforces strict 422 without fallback, and validates format and width bounds', async (t) => {
+  const srv = await startServer({ host: '127.0.0.1', port: 0 });
+  t.after(() => srv.close());
+
+  const noisy = await makeSyntheticPng(64, 64, true);
+  const noisyB64 = noisy.toString('base64');
+
+  const bestEffortMiss = await postRaw(
+    `${srv.url}/v1/optimize`,
+    JSON.stringify({
+      imageBase64: noisyB64,
+      options: { format: 'webp', minSsim: 0.1, maxOutputBytes: 10, onThresholdFailure: 'best-effort' },
+    })
+  );
+  assert.equal(bestEffortMiss.status, 200);
+  assert.equal(bestEffortMiss.json.format, 'webp');
+  assert.equal(bestEffortMiss.json.thresholdMet, true);
+  assert.equal(bestEffortMiss.json.sizeTargetMet, false);
+  assert.equal(bestEffortMiss.json.optimizedSize > 10, true);
+
+  const strictOptMiss = await postRaw(
+    `${srv.url}/v1/optimize`,
+    JSON.stringify({
+      imageBase64: noisyB64,
+      options: { format: 'jpeg', minSsim: 0.1, maxOutputBytes: 10, onThresholdFailure: 'throw' },
+    })
+  );
+  assert.equal(strictOptMiss.status, 422);
+  assert.equal(strictOptMiss.json.error.code, 'THRESHOLD_NOT_MET');
+
+  const strictVarsMiss = await postRaw(
+    `${srv.url}/v1/variants`,
+    JSON.stringify({
+      imageBase64: noisyB64,
+      widths: [48, 32],
+      options: { format: 'png', minSsim: 0.1, maxOutputBytes: 10, onThresholdFailure: 'throw' },
+    })
+  );
+  assert.equal(strictVarsMiss.status, 422);
+  assert.equal(strictVarsMiss.json.error.code, 'THRESHOLD_NOT_MET');
+
+  for (const badFormat of ['tiff', 'jpg', 123]) {
+    const optBadFmt = await postRaw(`${srv.url}/v1/optimize`, JSON.stringify({ imageBase64: noisyB64, options: { format: badFormat } }));
+    assert.equal(optBadFmt.status, 400);
+    assert.equal(optBadFmt.json.error.code, 'INVALID_OPTIONS');
+
+    const varsBadFmt = await postRaw(`${srv.url}/v1/variants`, JSON.stringify({ imageBase64: noisyB64, widths: [32], options: { format: badFormat } }));
+    assert.equal(varsBadFmt.status, 400);
+    assert.equal(varsBadFmt.json.error.code, 'INVALID_OPTIONS');
+  }
+
+  for (const badBudget of [0, -1, 1.5, '100']) {
+    const optBadBudget = await postRaw(`${srv.url}/v1/optimize`, JSON.stringify({ imageBase64: noisyB64, options: { maxOutputBytes: badBudget } }));
+    assert.equal(optBadBudget.status, 400);
+    assert.equal(optBadBudget.json.error.code, 'INVALID_OPTIONS');
+
+    const varsBadBudget = await postRaw(`${srv.url}/v1/variants`, JSON.stringify({ imageBase64: noisyB64, widths: [32], options: { maxOutputBytes: badBudget } }));
+    assert.equal(varsBadBudget.status, 400);
+    assert.equal(varsBadBudget.json.error.code, 'INVALID_OPTIONS');
+  }
+
+  for (const badWidth of [0, 16384]) {
+    const optBadWidth = await postRaw(`${srv.url}/v1/optimize`, JSON.stringify({ imageBase64: noisyB64, options: { format: 'jpeg', width: badWidth } }));
+    assert.equal(optBadWidth.status, 400);
+    assert.equal(optBadWidth.json.error.code, 'INVALID_OPTIONS');
+
+    const varsBadWidth = await postRaw(`${srv.url}/v1/variants`, JSON.stringify({ imageBase64: noisyB64, widths: [badWidth], options: { format: 'jpeg' } }));
+    assert.equal(varsBadWidth.status, 400);
+    assert.equal(varsBadWidth.json.error.code, 'INVALID_OPTIONS');
+  }
+});
+
+test('openapi.json matches optimize and variants request/response schemas', async (t) => {
+  const spec = JSON.parse(fs.readFileSync(path.join(__dirname, 'openapi.json'), 'utf8'));
+  const schemas = spec.components.schemas;
+
+  assert.deepEqual(schemas.OptimizeOptions.properties.format.enum, ['webp', 'jpeg', 'png', 'avif']);
+  assert.deepEqual(schemas.VariantsOptions.properties.format.enum, ['webp', 'jpeg', 'png', 'avif']);
+  assert.equal(schemas.OptimizeOptions.properties.maxOutputBytes.type, 'integer');
+  assert.equal(schemas.OptimizeOptions.properties.maxOutputBytes.minimum, 1);
+  assert.equal(schemas.VariantsOptions.properties.maxOutputBytes.type, 'integer');
+  assert.equal(schemas.VariantsOptions.properties.maxOutputBytes.minimum, 1);
+  assert.equal(schemas.OptimizeOptions.properties.width.maximum, 16383);
+  assert.equal(schemas.VariantsRequest.properties.widths.items.maximum, 16383);
+  assert.deepEqual(schemas.OptimizeResponse.properties.format.enum, ['webp', 'jpeg', 'png', 'avif']);
+  assert.ok(spec.paths['/v1/optimize'].post.responses['422']);
+  assert.ok(spec.paths['/v1/variants'].post.responses['422']);
+
+  const srv = await startServer({ host: '127.0.0.1', port: 0 });
+  t.after(() => srv.close());
+
+  const png = await makeSyntheticPng(48, 32);
+  const imageBase64 = png.toString('base64');
+
+  const opt = await postRaw(`${srv.url}/v1/optimize`, JSON.stringify({ imageBase64, options: { format: 'webp' } }));
+  assert.equal(opt.status, 200);
+
+  const optRequired = new Set(schemas.OptimizeResponse.required);
+  const optProps = schemas.OptimizeResponse.properties;
+  for (const key of optRequired) {
+    assert.equal(Object.hasOwn(opt.json, key), true, `Missing required response field: ${key}`);
+  }
+  for (const [key, val] of Object.entries(opt.json)) {
+    assert.equal(Object.hasOwn(optProps, key), true, `Undocumented response field: ${key}`);
+    const expectedType = optProps[key].type;
+    if (expectedType === 'integer') assert.equal(Number.isInteger(val), true, key);
+    else if (expectedType === 'number') assert.equal(typeof val === 'number' && Number.isFinite(val), true, key);
+    else assert.equal(typeof val, expectedType, key);
+  }
+
+  const vars = await postRaw(`${srv.url}/v1/variants`, JSON.stringify({ imageBase64, widths: [32], options: { format: 'png' } }));
+  assert.equal(vars.status, 200);
+  const variantItem = vars.json.variants[0];
+  const variantKeys = new Set(['requestedWidth', ...Object.keys(optProps)]);
+  for (const key of ['requestedWidth', ...optRequired]) {
+    assert.equal(Object.hasOwn(variantItem, key), true, `Missing required variant field: ${key}`);
+  }
+  for (const key of Object.keys(variantItem)) {
+    assert.equal(variantKeys.has(key), true, `Undocumented variant field: ${key}`);
+  }
+});

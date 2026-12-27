@@ -24,6 +24,12 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "format": {
+            "type": "string",
+            "enum": ["webp", "jpeg", "png", "avif"],
+            "default": "webp",
+            "description": "Output image format."
+          },
           "width": {
             "type": "integer",
             "minimum": 1,
@@ -67,6 +73,11 @@
             "type": "string",
             "enum": ["best-effort", "lossless", "throw"],
             "default": "best-effort"
+          },
+          "maxOutputBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional byte budget for the output image, tracked via sizeTargetMet."
           }
         }
       },
@@ -74,6 +85,12 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "format": {
+            "type": "string",
+            "enum": ["webp", "jpeg", "png", "avif"],
+            "default": "webp",
+            "description": "Output image format."
+          },
           "minSsim": {
             "type": "number",
             "minimum": 0,
@@ -111,6 +128,11 @@
             "type": "string",
             "enum": ["best-effort", "lossless", "throw"],
             "default": "best-effort"
+          },
+          "maxOutputBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional byte budget for each variant output image, tracked via sizeTargetMet."
           }
         }
       },
@@ -167,14 +189,19 @@
           "measurementHeight",
           "targetSsim",
           "thresholdMet",
+          "sizeTargetMet",
           "originalSize",
           "optimizedSize",
           "bytesSaved",
-          "compressionPercentage"
+          "compressionPercentage",
+          "compressionRatio",
+          "inputFormat",
+          "durationMs",
+          "evaluations"
         ],
         "properties": {
           "dataBase64": { "type": "string" },
-          "format": { "type": "string", "enum": ["webp"] },
+          "format": { "type": "string", "enum": ["webp", "jpeg", "png", "avif"] },
           "width": { "type": "integer" },
           "height": { "type": "integer" },
           "quality": { "type": "integer" },
@@ -185,10 +212,15 @@
           "measurementHeight": { "type": "integer" },
           "targetSsim": { "type": "number" },
           "thresholdMet": { "type": "boolean" },
+          "sizeTargetMet": { "type": "boolean" },
           "originalSize": { "type": "integer" },
           "optimizedSize": { "type": "integer" },
           "bytesSaved": { "type": "integer" },
-          "compressionPercentage": { "type": "number" }
+          "compressionPercentage": { "type": "number" },
+          "compressionRatio": { "type": "number" },
+          "inputFormat": { "type": "string" },
+          "durationMs": { "type": "number" },
+          "evaluations": { "type": "integer" }
         }
       },
       "VariantItem": {
@@ -278,7 +310,7 @@
     },
     "/v1/optimize": {
       "post": {
-        "summary": "Optimize a single image to WebP",
+        "summary": "Optimize a single image to WebP, JPEG, PNG, or AVIF",
         "security": [{}, { "BearerAuth": [] }],
         "requestBody": {
           "required": true,
@@ -290,7 +322,7 @@
         },
         "responses": {
           "200": {
-            "description": "Optimized WebP image and SSIM metadata",
+            "description": "Optimized image and SSIM metadata",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/OptimizeResponse" }
@@ -338,7 +370,7 @@
             }
           },
           "422": {
-            "description": "Strict SSIM target missed with onThresholdFailure=throw",
+            "description": "Strict SSIM or byte target (minSsim / maxOutputBytes) missed with onThresholdFailure=throw",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/ErrorResponse" }
@@ -374,7 +406,7 @@
     },
     "/v1/variants": {
       "post": {
-        "summary": "Generate optimized WebP variants for multiple widths",
+        "summary": "Generate optimized image variants for multiple widths",
         "security": [{}, { "BearerAuth": [] }],
         "requestBody": {
           "required": true,
@@ -386,7 +418,7 @@
         },
         "responses": {
           "200": {
-            "description": "Ordered list of optimized WebP variants",
+            "description": "Ordered list of optimized image variants",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/VariantsResponse" }
@@ -434,7 +466,7 @@
             }
           },
           "422": {
-            "description": "Strict SSIM target missed with onThresholdFailure=throw",
+            "description": "Strict SSIM or byte target (minSsim / maxOutputBytes) missed with onThresholdFailure=throw",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/ErrorResponse" }

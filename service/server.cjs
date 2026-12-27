@@ -20,7 +20,10 @@ const DEFAULT_MAX_CONCURRENT_JOBS = 2;
 const DEFAULT_PORT = 8080;
 const DEFAULT_HOST = '127.0.0.1';
 
+const ALLOWED_FORMATS = new Set(['webp', 'jpeg', 'png', 'avif']);
+
 const ALLOWED_OPTIMIZE_OPTIONS = new Set([
+  'format',
   'width',
   'minSsim',
   'maxSsimDimension',
@@ -29,9 +32,11 @@ const ALLOWED_OPTIMIZE_OPTIONS = new Set([
   'step',
   'lossless',
   'onThresholdFailure',
+  'maxOutputBytes',
 ]);
 
 const ALLOWED_VARIANTS_OPTIONS = new Set([
+  'format',
   'minSsim',
   'maxSsimDimension',
   'minQuality',
@@ -39,6 +44,7 @@ const ALLOWED_VARIANTS_OPTIONS = new Set([
   'step',
   'lossless',
   'onThresholdFailure',
+  'maxOutputBytes',
 ]);
 
 const LIMIT_OVERRIDE_KEYS = new Set([
@@ -278,6 +284,21 @@ function validateOptions(rawOptions, allowedSet) {
       throw new HttpError(400, 'INVALID_OPTIONS', `Unknown or disallowed option: ${key}`);
     }
     sanitized[key] = rawOptions[key];
+  }
+  if (Object.hasOwn(sanitized, 'format')) {
+    if (typeof sanitized.format !== 'string' || !ALLOWED_FORMATS.has(sanitized.format)) {
+      throw new HttpError(400, 'INVALID_OPTIONS', 'format must be one of: webp, jpeg, png, avif');
+    }
+  }
+  if (Object.hasOwn(sanitized, 'width')) {
+    if (!Number.isSafeInteger(sanitized.width) || sanitized.width < 1 || sanitized.width > MAX_WIDTH) {
+      throw new HttpError(400, 'INVALID_OPTIONS', `width must be an integer in 1..${MAX_WIDTH}`);
+    }
+  }
+  if (Object.hasOwn(sanitized, 'maxOutputBytes')) {
+    if (!Number.isSafeInteger(sanitized.maxOutputBytes) || sanitized.maxOutputBytes < 1) {
+      throw new HttpError(400, 'INVALID_OPTIONS', 'maxOutputBytes must be a positive integer');
+    }
   }
   return sanitized;
 }

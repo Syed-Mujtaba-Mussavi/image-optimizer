@@ -21,6 +21,12 @@ function serializeResult(item) {
   return {
     ...rest,
     dataBase64: Buffer.from(buffer).toString('base64'),
+    thresholdMet: item.thresholdMet,
+    sizeTargetMet: item.sizeTargetMet,
+    compressionRatio: item.compressionRatio,
+    inputFormat: item.inputFormat,
+    durationMs: item.durationMs,
+    evaluations: item.evaluations,
   };
 }
 
