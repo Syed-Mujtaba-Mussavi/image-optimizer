@@ -33,7 +33,8 @@ async function makeSyntheticPng(width = 1200, height = 800): Promise<Buffer> {
 interface RunSample {
   elapsedMs: number;
   rssDeltaBytes: number;
-  rssPeakBytes: number;
+  /** Max of before/after endpoint RSS samples; cannot capture transient mid-run peaks. */
+  rssEndpointMaxBytes: number;
 }
 
 function summarize(samples: RunSample[]) {
@@ -41,8 +42,8 @@ function summarize(samples: RunSample[]) {
   const mid = Math.floor(times.length / 2);
   const medianMs = times.length % 2 === 0 ? (times[mid - 1] + times[mid]) / 2 : times[mid];
   const meanMs = times.reduce((a, b) => a + b, 0) / times.length;
-  const meanRssDeltaBytes = samples.reduce((a, s) => a + s.rssDeltaBytes, 0) / samples.length;
-  const maxRssPeakBytes = Math.max(...samples.map((s) => s.rssPeakBytes));
+  const meanRssDeltaBytes = samples.reduce((a, b) => a + b.rssDeltaBytes, 0) / samples.length;
+  const maxRssEndpointMaxBytes = Math.max(...samples.map((s) => s.rssEndpointMaxBytes));
   return {
     iterations: samples.length,
     minMs: times[0],
@@ -50,11 +51,17 @@ function summarize(samples: RunSample[]) {
     meanMs,
     maxMs: times[times.length - 1],
     meanRssDeltaBytes,
-    maxRssPeakBytes,
+    maxRssEndpointMaxBytes,
   };
 }
 
 export async function runBenchmark(iterations = 3, warmup = 1) {
+  if (!Number.isSafeInteger(iterations) || iterations <= 0) {
+    throw new RangeError(`iterations must be a positive safe integer, got: ${iterations}`);
+  }
+  if (!Number.isSafeInteger(warmup) || warmup < 0) {
+    throw new RangeError(`warmup must be a non-negative safe integer, got: ${warmup}`);
+  }
   const widths = [800, 480, 240];
   const baseOptions = {
     format: 'webp' as const,
@@ -92,7 +99,8 @@ export async function runBenchmark(iterations = 3, warmup = 1) {
         const sample: RunSample = {
           elapsedMs,
           rssDeltaBytes: rssAfter - rssBefore,
-          rssPeakBytes: Math.max(rssBefore, rssAfter),
+          // Endpoint-only sampling (before/after); does not capture transient mid-run peaks.
+          rssEndpointMaxBytes: Math.max(rssBefore, rssAfter),
         };
         if (reuseDecoded) {
           sharedSamples.push(sample);
@@ -113,9 +121,9 @@ export async function runBenchmark(iterations = 3, warmup = 1) {
         baselineSize: b.optimizedSize,
         sharedSize: s.optimizedSize,
         sizeDiffBytes: s.optimizedSize - b.optimizedSize,
+        // Pipeline self-scores against each pipeline's own resized reference (distinct references).
         baselineSsim: b.actualSsim,
         sharedSsim: s.actualSsim,
-        ssimDiff: s.actualSsim - b.actualSsim,
         baselineQuality: b.quality,
         sharedQuality: s.quality,
       };
@@ -134,9 +142,21 @@ export async function runBenchmark(iterations = 3, warmup = 1) {
   return { iterations, warmup, cases };
 }
 
+function parsePositiveSafeInt(raw: string | undefined, name: string, defaultValue: number): number {
+  if (raw === undefined) {
+    return defaultValue;
+  }
+  const trimmed = raw.trim();
+  const value = trimmed === '' ? NaN : Number(trimmed);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new RangeError(`${name} must be a positive safe integer, got: ${JSON.stringify(raw)}`);
+  }
+  return value;
+}
+
 async function main(): Promise<void> {
-  const iters = process.env.BENCH_ITERS ? Number(process.env.BENCH_ITERS) : 3;
-  const report = await runBenchmark(Number.isFinite(iters) && iters > 0 ? iters : 3, 1);
+  const iters = parsePositiveSafeInt(process.env.BENCH_ITERS, 'BENCH_ITERS', 3);
+  const report = await runBenchmark(iters, 1);
   console.log(JSON.stringify(report, null, 2));
 }
 
