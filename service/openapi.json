@@ -1,0 +1,503 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "image-optimizer-ssim Local HTTP Service",
+    "version": "0.4.0",
+    "description": "Local-only HTTP API wrapping the image-optimizer-ssim engine in isolated worker child processes."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8080",
+      "description": "Default local loopback server"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Required when BEARER_TOKEN is set and mandatory for any non-loopback bind host."
+      }
+    },
+    "schemas": {
+      "OptimizeOptions": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": ["webp", "jpeg", "png", "avif"],
+            "default": "webp",
+            "description": "Output image format."
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16383,
+            "description": "Target width cap after EXIF orientation (never enlarges)."
+          },
+          "minSsim": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "default": 0.98
+          },
+          "maxSsimDimension": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024,
+            "default": 512
+          },
+          "maxQuality": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 90
+          },
+          "minQuality": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 70
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 5
+          },
+          "lossless": {
+            "type": "boolean",
+            "description": "Whether to use lossless encoding. Defaults to true when format is png and false otherwise."
+          },
+          "onThresholdFailure": {
+            "type": "string",
+            "enum": ["best-effort", "lossless", "throw"],
+            "default": "best-effort"
+          },
+          "maxOutputBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional byte budget for the output image, tracked via sizeTargetMet."
+          }
+        }
+      },
+      "VariantsOptions": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": ["webp", "jpeg", "png", "avif"],
+            "default": "webp",
+            "description": "Output image format."
+          },
+          "minSsim": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "default": 0.98
+          },
+          "maxSsimDimension": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024,
+            "default": 512
+          },
+          "maxQuality": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 90
+          },
+          "minQuality": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 70
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 5
+          },
+          "lossless": {
+            "type": "boolean",
+            "description": "Whether to use lossless encoding. Defaults to true when format is png and false otherwise."
+          },
+          "onThresholdFailure": {
+            "type": "string",
+            "enum": ["best-effort", "lossless", "throw"],
+            "default": "best-effort"
+          },
+          "maxOutputBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional byte budget for each variant output image, tracked via sizeTargetMet."
+          }
+        }
+      },
+      "OptimizeRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["imageBase64"],
+        "properties": {
+          "imageBase64": {
+            "type": "string",
+            "description": "Strict padded standard Base64 image bytes (max 16 MiB decoded). URLs and data URIs are rejected."
+          },
+          "options": {
+            "$ref": "#/components/schemas/OptimizeOptions"
+          }
+        }
+      },
+      "VariantsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["imageBase64", "widths"],
+        "properties": {
+          "imageBase64": {
+            "type": "string",
+            "description": "Strict padded standard Base64 image bytes (max 16 MiB decoded). URLs and data URIs are rejected."
+          },
+          "widths": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16383
+            }
+          },
+          "options": {
+            "$ref": "#/components/schemas/VariantsOptions"
+          }
+        }
+      },
+      "OptimizeResponse": {
+        "type": "object",
+        "required": [
+          "dataBase64",
+          "format",
+          "width",
+          "height",
+          "quality",
+          "lossless",
+          "ssim",
+          "actualSsim",
+          "measurementWidth",
+          "measurementHeight",
+          "targetSsim",
+          "thresholdMet",
+          "sizeTargetMet",
+          "originalSize",
+          "optimizedSize",
+          "bytesSaved",
+          "compressionPercentage",
+          "compressionRatio",
+          "inputFormat",
+          "durationMs",
+          "evaluations"
+        ],
+        "properties": {
+          "dataBase64": { "type": "string" },
+          "format": { "type": "string", "enum": ["webp", "jpeg", "png", "avif"] },
+          "width": { "type": "integer" },
+          "height": { "type": "integer" },
+          "quality": { "type": "integer" },
+          "lossless": { "type": "boolean" },
+          "ssim": { "type": "number" },
+          "actualSsim": { "type": "number" },
+          "measurementWidth": { "type": "integer" },
+          "measurementHeight": { "type": "integer" },
+          "targetSsim": { "type": "number" },
+          "thresholdMet": { "type": "boolean" },
+          "sizeTargetMet": { "type": "boolean" },
+          "originalSize": { "type": "integer" },
+          "optimizedSize": { "type": "integer" },
+          "bytesSaved": { "type": "integer" },
+          "compressionPercentage": { "type": "number" },
+          "compressionRatio": { "type": "number" },
+          "inputFormat": { "type": "string" },
+          "durationMs": { "type": "number" },
+          "evaluations": { "type": "integer" }
+        }
+      },
+      "VariantItem": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": ["requestedWidth"],
+            "properties": {
+              "requestedWidth": { "type": "integer" }
+            }
+          },
+          { "$ref": "#/components/schemas/OptimizeResponse" }
+        ]
+      },
+      "VariantsResponse": {
+        "type": "object",
+        "required": ["variants"],
+        "properties": {
+          "variants": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/VariantItem" }
+          }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+          "status": { "type": "string", "enum": ["ok"] }
+        }
+      },
+      "VersionResponse": {
+        "type": "object",
+        "required": ["name", "version", "apiVersion"],
+        "properties": {
+          "name": { "type": "string" },
+          "version": { "type": "string" },
+          "apiVersion": { "type": "string" }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "description": "Error payload. Capped error bodies fall back in order through {\"error\":{\"code\":\"...\",\"message\":\"...\"}}, {\"error\":{\"code\":\"...\"}}, {\"error\":{}}, {}, and an empty HTTP body (0 bytes, not JSON) only with cap1.",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/healthz": {
+      "get": {
+        "summary": "Liveness check",
+        "responses": {
+          "200": {
+            "description": "Service is healthy",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HealthResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/version": {
+      "get": {
+        "summary": "Service and engine version",
+        "responses": {
+          "200": {
+            "description": "Version metadata",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/VersionResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/optimize": {
+      "post": {
+        "summary": "Optimize a single image to WebP, JPEG, PNG, or AVIF",
+        "security": [{}, { "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/OptimizeRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Optimized image and SSIM metadata",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OptimizeResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input, malformed/duplicate JSON, or disallowed options",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "408": {
+            "description": "Request body read timed out (BODY_TIMEOUT_MS exceeded)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body (MAX_BODY_BYTES), input bytes, pixels, variants, evaluations, or serialized response (MAX_RESPONSE_BYTES) limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Content-Type or unsupported/animated image format",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "422": {
+            "description": "Strict SSIM or byte target (minSsim / maxOutputBytes) missed with onThresholdFailure=throw",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal processing failure",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "503": {
+            "description": "In-flight request / worker concurrency cap (MAX_CONCURRENT_JOBS) reached before body buffering, or server shutting down",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "504": {
+            "description": "Worker child process timed out and was terminated",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/variants": {
+      "post": {
+        "summary": "Generate optimized image variants for multiple widths",
+        "security": [{}, { "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/VariantsRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ordered list of optimized image variants",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/VariantsResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input, malformed/duplicate JSON, or disallowed options",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "408": {
+            "description": "Request body read timed out (BODY_TIMEOUT_MS exceeded)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body (MAX_BODY_BYTES), input bytes, pixels, variants, evaluations, or serialized response (MAX_RESPONSE_BYTES) limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Content-Type or unsupported/animated image format",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "422": {
+            "description": "Strict SSIM or byte target (minSsim / maxOutputBytes) missed with onThresholdFailure=throw",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal processing failure",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "503": {
+            "description": "In-flight request / worker concurrency cap (MAX_CONCURRENT_JOBS) reached before body buffering, or server shutting down",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          },
+          "504": {
+            "description": "Worker child process timed out and was terminated",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
