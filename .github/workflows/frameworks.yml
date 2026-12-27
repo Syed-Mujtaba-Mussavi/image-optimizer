@@ -1,0 +1,45 @@
+name: Framework Examples Smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frameworks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frameworks-smoke:
+    name: Framework examples (isolated consumer)
+    # Verification scope:
+    # - Node HTTP (node-http.test.mjs): 3/3 loopback tests (200 WebP, 400 INVALID_INPUT, chunked 413 overflow)
+    # - Express 5.3.0, Fastify 5.12.10, NestJS 12.7.6: loopback 200 WebP and 400 INVALID_INPUT
+    # - Next.js route (nextjs-route.ts): TypeScript compile + direct POST(Request) 200/400/413 (full Next.js runtime not tested)
+    # - Electron (electron-main.cjs): untested
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install root dependencies and build local candidate
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+          npm run build --if-present
+
+      - name: Run isolated framework smoke checks
+        run: node examples/frameworks/smoke.mjs
